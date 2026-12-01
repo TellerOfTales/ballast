@@ -16,6 +16,7 @@ import * as perf from './perf.mjs';
 import * as pace from './pace.mjs';
 import * as jungledocs from './jungledocs.mjs';
 import * as gates from './gates.mjs';
+import * as funnel from './funnel.mjs';
 import { recordUsage } from './usage.mjs';
 
 const must = (v, msg, status = 400) => { if (!v) throw Object.assign(new Error(msg), { status }); return v; };
@@ -169,7 +170,7 @@ export function apply(game, out, meta) {
   let added = 0;
   for (const { f, r, level } of rows) {
     const next = level + 1;
-    if (next > 3 || next > gates.capOf(game, f)) continue; // up to the section's gate (or the milestone, gates off)
+    if (next > 3 || next > gates.capOf(game, f) || funnel.quiet(game)) continue; // no gap tickets while a pipeline goal is active // up to the section's gate (or the milestone, gates off)
     for (const t of (r.next || []).slice(0, 4)) {
       if (!t.title?.trim() || titles.has(norm(t.title))) continue;
       titles.add(norm(t.title));

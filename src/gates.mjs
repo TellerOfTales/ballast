@@ -52,7 +52,7 @@ function focusFor(game, t) {
 
 // Why a ticket is waiting, or null when it can be worked.
 export function heldBy(game, t) {
-  if (t.repoWide || t.gymId || t.subjectId || !on(game)) return null; // repo work, gyms and art rounds the director asked for go ahead
+  if (t.repoWide || t.gymId || t.subjectId || t.goalId || !on(game)) return null; // a pipeline goal's tickets follow the goal, not the gates // repo work, gyms and art rounds the director asked for go ahead
   const f = t.featureId && sectionOf(game, t.featureId);
   if (f) {
     const g = f.gate ?? -1;

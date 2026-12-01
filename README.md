@@ -11,10 +11,12 @@ No dependencies: Node's standard library and the `claude` CLI you already have.
 Requirements: Node 20+, git, and Claude Code (`claude --version`).
 
 ```bash
-node src/server.mjs
+npm start
 ```
 
-Or double-click `start-ballast.cmd`. It opens <http://127.0.0.1:4477>. Use a different port with `node src/server.mjs 4500`, or skip opening the browser with `--no-open`.
+Or double-click `start-ballast.cmd`. It opens <http://127.0.0.1:4477>. Use a different port with `npm start -- 4500`, or skip opening the browser with `--no-open`.
+
+`npm start` runs Ballast under a supervisor (`src/supervise.mjs`) that starts it again within seconds whenever it stops, for any reason. Each stop is recorded in `~/.ballast/crash.log` with the time, exit code and the last error lines, and the server's output goes to `~/.ballast/server.log` and `server.err.log` with a time on every line. `npm run dev` (restarts on code changes) and `npm run serve` (no supervisor) are for working on Ballast itself: a crash there stops Ballast until you start it again, and its errors only show in that window.
 
 ### Windows installer
 
@@ -536,6 +538,19 @@ Ballast is built around how a director makes a game: play, notice, write a note,
 - **Gyms** (on a section's card). **Ask for a gym** and say what you want in it. The ticket asks for a test scene that opens directly (a URL query, dev menu or one command) into that one system, with its tuning numbers as live controls, readouts, presets and a one-action reset, built into the game's own code (the engine's way, for Jungle games) without touching the real game's balance. The agent ends its report with `GYM: <how to open it>`, which Ballast puts on the card with a copy link. Notes sent from the gym's box go to that section, so their tickets land there. **Ask for changes** adds to the same gym. Gym tickets go ahead whatever the gates or focuses say.
 - **Art subjects** (Art tab). A character, creature, level, environment, prop, UI or effect with a brief, a section, reference targets (the tab's quality targets) and other references. Each **round** is a ticket carrying the brief, the references, your notes on the earlier rounds and what the last round changed, and asks for captures from the same views every round (turnarounds for characters, fixed camera positions for levels), named by round. Rounds show newest first with their captures, so you compare them side by side. When a round is done: write notes and start the next round, **Approve** it, or **Pause**. A new round waits until the last one is done, and art rounds go ahead whatever the gates or focuses say.
 
+## Pipeline: goal, build, test, verdict
+
+The **Pipeline** tab is where a game is directed, and the tab a game opens on. Work runs as a pipeline, one goal at a time per track: **Gameplay**, **Art**, **Audio** and **Tech**.
+
+- **A goal.** Write one (what done looks like, checked by playing; the level of quality; the GDD sections it covers), or press **Suggest the next goal** and Ballast reads the GDD and the code and proposes what comes first, with why and what follows. Gameplay goes system by system, level by level; Art starts with look development before families of assets; Audio starts with what matters most.
+- **Small cycles.** Ballast plans each cycle: about six tickets, how you'll test it, and what *hit* means. While a goal is active, **only its cycle's tickets are worked**, and the other ticket makers (roadmap stocking, the GDD check, the level audit, away work) stay quiet. Urgent tickets and repo work still go through. Tickets that aren't in a cycle are listed under *Waiting for a cycle*, where **Add to Gameplay** pulls one in.
+- **A build.** When the cycle's tickets are done, Ballast builds the game. If the build fails: **Have an agent fix it** or **Try the build again**.
+- **Test and verdict.** Play the build from the card (with the test plan and any ready gyms beside it), then **Hit** (the goal is reached; its sections move to that level) or **Iterate** (your notes become the next cycle's tickets).
+- **Review per track.** Each track is *You judge* or *Passes on its own*. Tech passes on its own by default: a cycle that builds is marked hit without you.
+- The **On** switch turns the pipeline off, and the game goes back to the board, focuses and gates.
+
+The tab bar keeps Pipeline, GDD, Builds, Feed, Board and Settings in front; **More** shows the department tabs, Agents, Roadmap, Sections, Gameplay Loop, Performance, Budget and Artifacts.
+
 ## Focus
 
 What you want worked on right now, in your own words. On the Board tab, **+ Write a focus**: a short title, a description (what, why, what done looks like), how strictly, and an optional end date.
@@ -608,6 +623,9 @@ builds/<game>/<id>/   build.log + output/
 | `src/claudedocs.mjs` | Claude Docs documents tracked as artifacts: read through the Claude Docs connector, tab by tab, as Markdown |
 | `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, accepting and writing back |
 | `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds |
+| `src/pipeline.mjs` | Pipeline tab: one goal per track, cycles of tickets, builds when a cycle is done, Hit/Iterate verdicts, suggested goals |
+| `src/funnel.mjs` | keeps the other ticket makers quiet while a pipeline goal is active |
+| `src/supervise.mjs` | runs Ballast and starts it again when it stops; crash log and timestamped server logs |
 | `src/focus.mjs` | Focuses: the director's written focus, ticket matching, claim order, planning the missing tickets |
 | `src/gates.mjs` | Sections tab: level-of-quality gates per GDD section, production gate sets, department focus, sorting tickets into sections |
 | `src/worksplit.mjs` | work split with Jungle Studio per discipline, strict Jungle Engine mode and its PR file check, repo-wide maintenance tickets |

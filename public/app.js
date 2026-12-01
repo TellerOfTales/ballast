@@ -8,7 +8,7 @@ const S = {
   usage: null,
   view: load('view') || 'studio', // 'studio' or 'game'
   gameId: load('gameId'),
-  tab: load('tab') || 'feed',
+  tab: load('tab') || 'pipeline',
   agentId: null,
   shellKey: '',
   feeds: {},
@@ -333,23 +333,29 @@ function renderTabs() {
   const pendingIn = (d) => tasksOf(g.id).filter((t) => t.discipline === d && t.review?.state === 'pending').length
     + openQuestions(g.id).filter((q) => q.discipline === d).length
     + (S.st.deptNotes || []).filter((n) => n.gameId === g.id && n.discipline === d && n.status === 'new').length;
-  const tabs = [
+  const pipeWaiting = (g.pipeline?.tracks ? Object.values(g.pipeline.tracks) : []).filter((t) => t.goal?.status === 'active' && ['testing', 'build-failed', 'error'].includes(t.goal.cycles?.at(-1)?.status)).length;
+  const main = [
+    ['pipeline', 'Pipeline', pipeWaiting || ''],
+    ['gdd', 'GDD', (g.gdd?.drafts || []).filter((x) => x.status === 'review').length || ''],
+    ['builds', 'Builds', ''],
     ['feed', 'Feed', ''],
+    ['board', 'Board', open || ''],
+    ['settings', 'Settings', ''],
+  ];
+  const more = [
     ...S.st.disciplines.map((d) => [d.id, d.label, policyOf(g, d.id) === 'skip' ? '' : pendingIn(d.id) || '']),
     ['agents', 'Agents', agents.length ? `${running}/${agents.length}` : ''],
-    ['gdd', 'GDD', (g.gdd?.drafts || []).filter((x) => x.status === 'review').length || ''],
     ['roadmap', 'Roadmap', ''],
     ['sections', 'Sections', S.st.roadmaps?.[g.id]?.features?.filter((f) => f.gate >= 0 && f.level >= f.gate).length || ''],
     ['loops', 'Gameplay Loop', ''],
-    ['board', 'Board', open || ''],
-    ['builds', 'Builds', ''],
     ['perf', 'Performance', ''],
     ['budget', 'Budget', ''],
     ['artifacts', 'Artifacts', arts || ''],
-    ['settings', 'Settings', ''],
   ];
-  $('#tabs').innerHTML = tabs.map(([id, label, count]) =>
-    `<button class="${S.tab === id ? 'active' : ''}" data-act="tab" data-tab="${id}">${label}${count !== '' ? `<span class="count">${count}</span>` : ''}</button>`).join('');
+  const btn = ([id, label, count]) => `<button class="${S.tab === id ? 'active' : ''}" data-act="tab" data-tab="${id}">${label}${count !== '' ? `<span class="count">${count}</span>` : ''}</button>`;
+  const showMore = S.moreTabs || more.some(([id]) => id === S.tab);
+  $('#tabs').innerHTML = `<div class="tabrow">${main.map(btn).join('')}<button class="more-tabs${showMore ? ' open' : ''}" data-act="tabs-more">More ${showMore ? '▴' : '▾'}</button></div>`
+    + (showMore ? `<div class="tabrow sub">${more.map(btn).join('')}</div>` : '');
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +407,11 @@ function buildShell() {
     return;
   }
   switch (S.tab) {
+    case 'pipeline':
+      v.innerHTML = '<div class="scroll pad" style="flex:1" id="pipeline"></div>';
+      delete PIPE.sig[g.id];
+      renderPipeline();
+      break;
     case 'feed':
       v.innerHTML = `<div class="feed scroll" id="feed-list"></div>${composer('feed', `Note to every agent on ${g.name}: gameplay review, art notes, direction…`)}`;
       bindComposer('feed');
@@ -508,6 +519,7 @@ function renderLive() {
       else renderAgentHead();
       break;
     }
+    case 'pipeline': renderPipeline(); break;
     case 'board': renderBoard(); break;
     case 'roadmap': renderRoadmap(); break;
     case 'sections': renderSections(); break;
@@ -1288,7 +1300,20 @@ function renderBuilds() {
       </div>
       ${running ? '<button class="danger" data-act="build-cancel">Cancel build</button>' : '<button class="primary" data-act="build-now">Build now</button>'}
     </div>
+    ${g.build.command ? '' : buildSuggestCard(g)}
     ${builds.length ? builds.map(buildCard).join('') : '<p class="hint">No builds yet.</p>'}`;
+}
+
+// No build command yet: suggest one read from the game's project.
+const BUILD_SUGGEST = {};
+function buildSuggestCard(g) {
+  if (!(g.id in BUILD_SUGGEST)) { BUILD_SUGGEST[g.id] = null; api('GET', `/api/games/${g.id}/build-suggest`).then((r) => { BUILD_SUGGEST[g.id] = r.suggestion || false; renderBuilds(); }).catch(() => {}); return ''; }
+  const s = BUILD_SUGGEST[g.id];
+  if (!s) return s === false ? '<div class="card"><b>No build command.</b> <span class="hint" style="display:inline;margin:0">Build now only records a check-in (what changed). Set the command that builds the game, and its output folder, in Settings.</span></div>' : '';
+  return `<div class="card suggestion"><b>No build command yet</b>, so Build now only records a check-in. Suggested from the project:
+    <div style="margin:6px 0"><code>${esc(s.command)}</code> → output <code>${esc(s.outputPath)}</code></div>
+    <div class="hint" style="margin:0 0 8px">${esc(s.why)} The first build installs the game's packages from npm, so it takes a few minutes.</div>
+    <button class="primary small" data-act="build-suggest-use">Use this</button> <span class="hint" style="display:inline">You can change it in Settings.</span></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -5008,6 +5033,147 @@ function selectGame(id) {
   renderLive();
 }
 
+// ---------------------------------------------------------------------------
+// Pipeline: Goal → Build → Test → Verdict, one goal per track (src/pipeline.mjs).
+
+const PIPE = { data: {}, loading: {}, sig: {} };
+const PIPE_LOQ = ['L0 Greybox', 'L1 Functional', 'L2 Polished', 'L3 Ship'];
+
+async function loadPipe(gid = S.gameId) {
+  PIPE.loading[gid] = true;
+  try { PIPE.data[gid] = await api('GET', `/api/games/${gid}/pipeline`); } catch (err) { fail(err); }
+  PIPE.loading[gid] = false;
+  if (S.tab === 'pipeline' && S.gameId === gid) { if (POINTER.down) POINTER.pending = true; else renderPipeline(true); }
+}
+
+function pipeNext(d) {
+  const tracks = d.tracks;
+  const at = (s) => tracks.find((t) => t.goal?.cycle?.status === s);
+  let x;
+  if ((x = at('testing'))) return { tone: 'go', text: `Play the build and judge it: <b>${esc(x.goal.title)}</b>, cycle ${x.goal.cycle.n}.`, track: x.id };
+  if ((x = at('build-failed'))) return { tone: 'bad', text: `The build for <b>${esc(x.goal.title)}</b> failed. Have an agent fix it, or try again.`, track: x.id };
+  if ((x = at('error'))) return { tone: 'bad', text: `Planning <b>${esc(x.goal.title)}</b> didn't work. Plan it again.`, track: x.id };
+  const gp = tracks.find((t) => t.id === 'gameplay');
+  if (!gp.goal) return { tone: 'go', text: 'Start here: set the <b>gameplay</b> goal, or ask Ballast to suggest one. Everything else follows from it.', track: 'gameplay' };
+  if ((x = at('planning')) || (x = tracks.find((t) => t.goal?.planning))) return { tone: 'wait', text: `Planning cycle ${x.goal.cycle?.n || 1} of <b>${esc(x.goal.title)}</b>…`, track: x.id };
+  if ((x = at('building-game'))) return { tone: 'wait', text: `Building <b>${esc(x.goal.title)}</b>, cycle ${x.goal.cycle.n}…`, track: x.id };
+  if ((x = at('building'))) { const t = x.goal.cycle.tickets; return { tone: 'wait', text: `Agents are on <b>${esc(x.goal.title)}</b>, cycle ${x.goal.cycle.n}: ${t.filter((y) => y.status === 'done').length} of ${t.length} tickets done. When they're done, Ballast builds it for you to play.`, track: x.id }; }
+  return { tone: 'wait', text: 'Nothing waiting on you.' };
+}
+
+function renderPipeline(fresh = false) {
+  const el = $('#pipeline');
+  if (!el) return;
+  if (!fresh && el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  const g = game();
+  const sig = JSON.stringify([g.pipeline, tasksOf(g.id).filter((t) => t.goalId).map((t) => [t.id, t.status]), S.st.builds.filter((b) => b.gameId === g.id).map((b) => [b.id, b.status]), (g.gyms || []).map((x) => x.status)]);
+  if (!PIPE.data[g.id] || PIPE.sig[g.id] !== sig) {
+    PIPE.sig[g.id] = sig;
+    if (!PIPE.loading[g.id]) loadPipe(g.id);
+    if (!PIPE.data[g.id]) { el.innerHTML = '<p class="hint">Reading the pipeline…</p>'; return; }
+    if (!fresh) return;
+  }
+  const d = PIPE.data[g.id];
+  const next = pipeNext(d);
+  el.innerHTML = `
+    <div class="row pf-top"><h2 class="grow" style="margin:0">Pipeline</h2>
+      <label class="check" style="margin:0"><input type="checkbox" data-pipe-on ${d.on ? 'checked' : ''}><span>On</span></label></div>
+    <p class="hint">One goal at a time per track. Each goal is worked in small cycles; every cycle ends in a build you play, and you decide: <b>Hit</b> (the goal is reached at its level) or <b>Iterate</b> (your notes become the next cycle). While a goal is active, only its cycle's tickets are worked.</p>
+    <div class="pipe-next ${next.tone}">${next.tone === 'go' ? '▶' : next.tone === 'bad' ? '!' : '…'} <span>${next.text}</span></div>
+    <div class="pipe-tracks">${d.tracks.map((t) => pipeTrack(g, t)).join('')}</div>
+    ${d.waiting.length ? `<details class="card"><summary><b>Waiting for a cycle</b> <span class="hint" style="display:inline;margin:0">${d.waiting.length} ticket${d.waiting.length === 1 ? '' : 's'} on the board that aren't in a current cycle, so no one takes them</span></summary>
+      <ul class="pipe-waiting">${d.waiting.map((w) => `<li><span class="link" data-act="thread-open" data-id="${w.id}">#${w.num}</span> ${esc(w.title)} <span class="hint" style="display:inline;margin:0">· ${esc(w.createdBy || '')}</span>
+        ${d.tracks.filter((t) => t.goal?.cycle).map((t) => `<button class="ghost small" data-act="pipe-pull" data-id="${w.id}" data-goal="${t.goal.id}">Add to ${t.label}</button>`).join('')}</li>`).join('')}</ul></details>` : ''}`;
+}
+
+function pipeTrack(g, t) {
+  const goal = t.goal;
+  const c = goal?.cycle;
+  const steps = ['Plan', 'Build', 'Test', 'Verdict'];
+  const stepAt = !c ? 0 : { planning: 0, error: 0, building: 1, 'building-game': 1, 'build-failed': 1, testing: 2, judged: 3 }[c.status] ?? 0;
+  const sugg = t.suggestion;
+  const head = `<div class="row" style="gap:8px"><h3 class="grow" style="margin:0">${t.label}</h3>
+    <select class="mini" data-pipe-review="${t.id}" title="Who passes this track's goals">${[['director', 'You judge'], ['auto', 'Passes on its own']].map(([v, l]) => `<option value="${v}"${t.review === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`;
+  if (!goal) {
+    return `<div class="card pipe-track">${head}<p class="hint" style="margin:4px 0 8px">${esc(t.hint)}</p>
+      ${sugg?.status === 'thinking' ? '<p class="hint">Reading the GDD and the code to suggest what comes first…</p>'
+        : sugg?.status === 'ready' ? `<div class="pipe-sugg"><div class="hint" style="margin:0">Suggested next goal</div><b>${esc(sugg.title)}</b> <span class="pill">${PIPE_LOQ[sugg.loq]}</span>
+            <p style="margin:4px 0">${esc(sugg.text)}</p><p class="hint" style="margin:0 0 6px"><b>Why first:</b> ${esc(sugg.why)}</p>
+            ${sugg.next?.length ? `<div class="hint" style="margin:0 0 6px">Then: ${sugg.next.map((n, i) => `${i + 1}. ${esc(n.title)}`).join(' · ')}</div>` : ''}
+            <button class="primary small" data-act="pipe-accept" data-track="${t.id}">Make this the goal</button> <button class="ghost small" data-act="pipe-goal" data-track="${t.id}" data-from-sugg="1">Edit first</button></div>`
+        : sugg?.status === 'error' ? `<p class="hint" style="color:var(--red)">${esc(sugg.error)}</p>` : ''}
+      <div class="row" style="gap:6px;margin-top:8px"><button class="${sugg?.status === 'ready' ? 'ghost' : 'primary'} small" data-act="pipe-suggest" data-track="${t.id}"${sugg?.status === 'thinking' ? ' disabled' : ''}>${sugg?.status === 'ready' ? 'Suggest another' : 'Suggest the next goal'}</button><button class="ghost small" data-act="pipe-goal" data-track="${t.id}">Write a goal</button></div>
+      ${t.done.length ? `<div class="hint" style="margin:8px 0 0">Done: ${t.done.map((x) => `${x.status === 'hit' ? '✓' : '✕'} ${esc(x.title)}`).join(' · ')}</div>` : ''}</div>`;
+  }
+  const secs = (S.st.roadmaps?.[g.id]?.features || []).filter((f) => goal.sectionIds.includes(f.id));
+  const build = c?.buildId ? S.st.builds.find((b) => b.id === c.buildId) || c.build : null;
+  const gyms = (g.gyms || []).filter((x) => x.status === 'ready' && (!secs.length || secs.some((f) => f.id === x.sectionId)));
+  return `<div class="card pipe-track active">${head}
+    <div style="margin-top:6px"><b>${esc(goal.title)}</b> <span class="pill">to ${PIPE_LOQ[goal.loq]}</span>${secs.map((f) => ` <span class="pill">${esc(f.name)}</span>`).join('')}</div>
+    ${goal.text ? `<div class="fx-text">${esc(goal.text)}</div>` : ''}
+    <div class="pipe-steps">${steps.map((s, i) => `<span class="${i < stepAt ? 'done' : i === stepAt ? 'now' : ''}">${s}</span>`).join('<i>›</i>')}</div>
+    ${!c || c.status === 'planning' || goal.planning ? `<p class="hint">Planning cycle ${c?.n || 1}: a few tickets and how you'll test them…</p>` : ''}
+    ${c?.status === 'error' ? `<p style="color:var(--red)">${esc(c.error || 'Planning failed.')}</p><button class="primary small" data-act="pipe-retry" data-goal="${goal.id}">Plan it again</button>` : ''}
+    ${c && c.summary ? `<div class="pipe-cycle"><b>Cycle ${c.n}</b> <span class="hint" style="display:inline;margin:0">${esc(c.summary)}</span>
+      <ul class="pipe-tickets">${c.tickets.map((x) => `<li class="${x.status}"><span class="pipe-tick">${x.status === 'done' ? '✓' : x.status === 'claimed' ? '◐' : x.status === 'blocked' ? '!' : '○'}</span> <span class="link" data-act="thread-open" data-id="${x.id}">#${x.num}</span> ${esc(x.title)}${x.claimedBy && x.status === 'claimed' ? ` <span class="hint" style="display:inline;margin:0">· ${esc(x.claimedBy)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
+    ${c?.status === 'build-failed' ? `<div class="pipe-test bad"><b>The build failed.</b> ${esc(build?.error || c.buildError || '')} <div class="row" style="gap:6px;margin-top:6px"><button class="primary small" data-act="pipe-fixbuild" data-goal="${goal.id}">Have an agent fix it</button><button class="ghost small" data-act="pipe-retrybuild" data-goal="${goal.id}">Try the build again</button><button class="ghost small" data-act="tab" data-tab="builds">See the log</button></div></div>` : ''}
+    ${c?.status === 'testing' ? `<div class="pipe-test">
+      <b>Play cycle ${c.n}'s build</b>${build?.playable ? playButtons(build) : '<p class="hint" style="margin:4px 0">This build has nothing to play. Set a build command on the Builds tab (it can suggest one).</p>'}
+      ${c.testPlan?.length ? `<ol class="pipe-plan">${c.testPlan.map((s) => `<li>${pipeStep(s, build)}</li>`).join('')}</ol>` : ''}
+      ${gyms.length ? `<div class="hint" style="margin:4px 0">Gyms: ${gyms.map((x) => (x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : `${esc(x.name)} (${esc(x.open || '')})`)).join(' · ')}</div>` : ''}
+      ${c.judge ? `<p class="hint" style="margin:6px 0"><b>Hit means:</b> ${esc(c.judge)}</p>` : ''}
+      <form class="pipe-verdict" data-goal="${goal.id}"><textarea name="notes" rows="3" placeholder="What you saw: what works, what to change…"></textarea>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
+    <div class="row" style="margin-top:8px"><span class="grow"></span><a href="#" class="hint" data-act="pipe-stop" data-track="${t.id}">Stop this goal</a></div>
+  </div>`;
+}
+
+// A test step's `page.html?x` paths become links into the web build.
+function pipeStep(s, build) {
+  const base = build?.playable?.web && build.playable.url;
+  return esc(s).replace(/`([^`]+)`/g, (m, code) => {
+    const p = code.replace(/^\/+/, '');
+    return base && /^[\w./-]*\.html?(\?\S*)?$|^\?\S+$/.test(p) ? `<a href="${base}${p}" target="_blank" rel="noopener"><code>${code}</code></a>` : `<code>${code}</code>`;
+  });
+}
+
+function pipeGoalModal(track, fromSugg) {
+  const g = game();
+  const d = PIPE.data[g.id];
+  const t = d.tracks.find((x) => x.id === track);
+  const s = fromSugg && t.suggestion?.status === 'ready' ? t.suggestion : { title: '', text: '', loq: 0, sectionIds: [] };
+  const secs = S.st.roadmaps?.[g.id]?.features || [];
+  modal({
+    title: `${t.label} goal`, wide: true,
+    body: `<p class="hint">One goal, reached in a few short cycles. Each cycle ends in a build you play and judge.</p>
+      <label class="field"><span>Goal</span><input name="title" value="${esc(s.title)}" placeholder="e.g. Level 1 underground: survival at greybox"></label>
+      <label class="field"><span>What done looks like (checkable by playing)</span><textarea name="text" rows="4" placeholder="e.g. I can walk the Cabbagetown tunnel start to finish, my thirst, hunger and fear change as I play, and I can find water and food to recover.">${esc(s.text)}</textarea></label>
+      <label class="field"><span>Level of quality</span><select name="loq">${PIPE_LOQ.map((l, i) => `<option value="${i}"${i === (s.loq || 0) ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${secs.length ? `<div class="field"><span class="field-label">GDD sections it covers (optional)</span><div class="subj-refs">${secs.map((f) => `<label class="check"><input type="checkbox" name="sec_${f.id}"${(s.sectionIds || []).includes(f.id) ? ' checked' : ''}><span>${esc(f.name)}</span></label>`).join('')}</div></div>` : ''}`,
+    actions: [{ label: 'Cancel' }, { label: 'Start this goal', kind: 'primary', onClick: async (root) => { const v = formData(root); await api('POST', `/api/games/${g.id}/pipeline/goals`, { track, title: v.title, text: v.text, loq: Number(v.loq), sectionIds: Object.keys(v).filter((k) => k.startsWith('sec_') && v[k]).map((k) => k.slice(4)) }); toast('Goal set. Planning cycle 1…'); } }],
+  });
+}
+
+document.addEventListener('submit', async (e) => {
+  const f = e.target.closest?.('.pipe-verdict');
+  if (!f) return;
+  e.preventDefault();
+  const v = e.submitter?.value || 'iterate';
+  const notes = f.notes.value.trim();
+  if (v === 'iterate' && !notes) { toast('Say what to change, so the next cycle knows.', true); return; }
+  try { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${f.dataset.goal}/verdict`, { verdict: v, notes }); toast(v === 'hit' ? 'Hit. Set the next goal when you\'re ready.' : 'Planning the next cycle from your notes…'); } catch (err) { fail(err); }
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target;
+  if (!$('#pipeline')?.contains(t)) return;
+  try {
+    if (t.dataset.pipeReview) await api('PATCH', `/api/games/${S.gameId}/pipeline/tracks/${t.dataset.pipeReview}`, { review: t.value });
+    else if (t.matches('[data-pipe-on]')) await api('PATCH', `/api/games/${S.gameId}/pipeline`, { on: t.checked });
+    loadPipe();
+  } catch (err) { fail(err); }
+});
+
+
 function openTab(tab) {
   S.tab = tab;
   store('tab', tab);
@@ -5108,6 +5274,7 @@ const ACTIONS = {
   'daily-now': async () => { try { await api('POST', '/api/daily-report'); toast('Writing today\'s updates. Each game\'s Feed gets its own.'); } catch (err) { fail(err); } },
   'jungle-docs-sync': async () => { try { await api('POST', '/api/jungle-docs/sync'); toast('Syncing the Jungle Engine docs. Changes show up in Jungle games\' Feeds.'); } catch (err) { fail(err); } },
   'q-answer': (d) => answerModal(d.id),
+  'build-suggest-use': async () => { const s = BUILD_SUGGEST[S.gameId]; if (!s) return; await api('PATCH', `/api/games/${S.gameId}`, { build: { command: s.command, outputPath: s.outputPath } }); toast('Build command set. Press Build now.'); },
   'gdd-import': async () => { toast('Importing the GDD from where it lives…'); await api('POST', `/api/games/${S.gameId}/gdd/import`, {}); await loadGdd(); toast('GDD imported as a new version.'); },
   'gdd-paste': () => gddPasteModal(),
   'gdd-download': () => { const d = GDDV.data[S.gameId]; const v = d?.versions?.[0]; if (!d?.current) return; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([d.current], { type: 'text/markdown' })); a.download = `${(game().slug || 'gdd')}-gdd-v${v.v}.md`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
@@ -5221,6 +5388,21 @@ const ACTIONS = {
   'brief-accept': async () => { await api('PATCH', `/api/games/${S.gameId}`, { acceptBriefSuggestion: true }); S.shellKey = ''; renderLive(); },
   'brief-dismiss': async () => { await api('PATCH', `/api/games/${S.gameId}`, { dismissBriefSuggestion: true }); S.shellKey = ''; renderLive(); },
   'tab': (d) => openTab(d.tab),
+  'tabs-more': () => { S.moreTabs = !S.moreTabs; renderTabs(); },
+  'pipe-suggest': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/tracks/${d.track}/suggest`); loadPipe(); },
+  'pipe-goal': (d) => pipeGoalModal(d.track, !!d.fromSugg),
+  'pipe-accept': async (d) => {
+    const s = PIPE.data[S.gameId]?.tracks.find((t) => t.id === d.track)?.suggestion;
+    if (s?.status !== 'ready') return;
+    await api('POST', `/api/games/${S.gameId}/pipeline/goals`, { track: d.track, title: s.title, text: s.text, loq: s.loq, sectionIds: s.sectionIds || [] });
+    toast('Goal set. Planning cycle 1…');
+    loadPipe();
+  },
+  'pipe-stop': (d) => confirmModal('Stop this goal?', 'Its tickets stay on the board but nobody works them until a goal takes them in. You can set a new goal straight away.', 'Stop goal', async () => { await api('PATCH', `/api/games/${S.gameId}/pipeline/tracks/${d.track}`, { stop: true }); loadPipe(); }),
+  'pipe-retry': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${d.goal}/retry`, {}); toast('Planning again…'); loadPipe(); },
+  'pipe-fixbuild': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${d.goal}/retry`, { fix: true }); toast('An agent will fix the build; then it builds again.'); loadPipe(); },
+  'pipe-retrybuild': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${d.goal}/retry`, {}); toast('Building again shortly…'); loadPipe(); },
+  'pipe-pull': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/tickets/${d.id}`, { goalId: d.goal }); loadPipe(); },
   'new-game': () => (S.st.accounts.length ? newGameModal() : toast('Add a Claude account first.', true)),
   'new-account': newAccountModal,
   'acct-login': (d) => loginFlow(d.id),

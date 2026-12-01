@@ -28,6 +28,7 @@ import * as jungledocs from './jungledocs.mjs';
 import * as worksplit from './worksplit.mjs';
 import * as gates from './gates.mjs';
 import * as focus from './focus.mjs';
+import * as pipeline from './pipeline.mjs';
 import * as play from './play.mjs';
 import * as roadmap from './roadmap.mjs';
 
@@ -64,7 +65,7 @@ export function claimable(gameId) {
   if (!game) return [];
   const repo = worksplit.repoKey(game);
   const shared = repo ? db.tasks.filter((t) => t.repoWide && t.status === 'open' && t.gameId !== gameId && t.repo === repo) : [];
-  return [...openTasks(gameId).filter((t) => worksplit.forBallast(game, t) && gates.claimOk(game, t) && focus.claimOk(game, t)), ...shared].sort(byPriority);
+  return [...openTasks(gameId).filter((t) => worksplit.forBallast(game, t) && gates.claimOk(game, t) && (pipeline.active(game) ? pipeline.claimOk(game, t) : focus.claimOk(game, t))), ...shared].sort(byPriority);
 }
 const heldTask = (agentId) => db.tasks.find((t) => t.claimedBy === agentId && t.status === 'claimed');
 const heldTasks = (agentId) => db.tasks.filter((t) => t.claimedBy === agentId && t.status === 'claimed');
@@ -83,7 +84,7 @@ export const claimBatchFor = (agent) => {
   const base = getGame(agent.gameId)?.claimBatch || 1;
   return pace.accountPace(getAccount(agent.accountId)).expiring ? Math.min(5, base + 1) : base;
 };
-export const policyNoteFor = (agent) => away.note() + policy.promptNote(fxFor(agent), getAccount(agent.accountId)) + worksplit.agentNote(getGame(agent.gameId)) + gates.agentNote(getGame(agent.gameId)) + focus.agentNote(getGame(agent.gameId));
+export const policyNoteFor = (agent) => away.note() + policy.promptNote(fxFor(agent), getAccount(agent.accountId)) + worksplit.agentNote(getGame(agent.gameId)) + gates.agentNote(getGame(agent.gameId)) + focus.agentNote(getGame(agent.gameId)) + pipeline.agentNote(getGame(agent.gameId));
 
 // Highest utilization across the account's limit windows (session, weekly, per-model), 0..1.
 export function utilization(acct) {
@@ -1170,7 +1171,7 @@ function startTurn(agent, acct, item) {
   if (agent.sessionId && (agent.briefRevSeen || 0) < game.briefRev && game.brief?.trim()) prompt = P.briefUpdate(game.brief) + prompt;
   if (item.lost) prompt = P.sessionLost() + prompt;
   const fx = policy.effects(game, acct);
-  prompt = away.note() + policy.promptNote(fx, acct) + worksplit.agentNote(game) + gates.agentNote(game) + focus.agentNote(game) + jungledocs.agentNote(game, { local: true }) + prompt;
+  prompt = away.note() + policy.promptNote(fx, acct) + worksplit.agentNote(game) + gates.agentNote(game) + focus.agentNote(game) + pipeline.agentNote(game) + jungledocs.agentNote(game, { local: true }) + prompt;
   agent.briefRevSeen = game.briefRev;
 
   const attachDir = attachmentsDir(game.id);
@@ -1641,7 +1642,7 @@ export async function agentApi(agentId, tool, args = {}) {
       if (t.status !== 'open') throw new Error(`#${t.num} is ${t.status}${t.claimedBy ? ` by ${agentName(t.claimedBy)}` : ''}. Pick another open task.`);
       if (t.assignee && t.assignee !== agent.id) throw new Error(`#${t.num} is for ${agentName(t.assignee)}. Pick another open task.`);
       if (!worksplit.forBallast(game, t)) throw new Error(`#${t.num} is Jungle Studio's work on this game, not Ballast's. Pick another open task.`);
-      { const held = gates.heldBy(game, t) || focus.heldBy(game, t); if (held) throw new Error(`#${t.num} is waiting: ${held.text}. Pick another open task.`); }
+      { const held = gates.heldBy(game, t) || (pipeline.active(game) ? pipeline.heldBy(game, t) : focus.heldBy(game, t)); if (held) throw new Error(`#${t.num} is waiting: ${held.text}. Pick another open task.`); }
       if (!t.assignee && reservedElsewhere(game, t, agent)) throw new Error(`#${t.num} is for an agent on ${modelForTask(game, t)}. Pick another open task.`);
       if (!t.assignee && away.isAway() && away.needsDirector(game, t)) throw new Error(`#${t.num} needs the director, who is away. Pick work you can finish and verify yourself.`);
       const held = heldTasks(agent.id);

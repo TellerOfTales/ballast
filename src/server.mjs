@@ -10,7 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import { db, save, flush, paths, attachmentsDir } from './store.mjs';
 import { bus, changed } from './bus.mjs';
 import * as orch from './orchestrator.mjs';
-import { runBuild, cancelBuild, startScheduler } from './scheduler.mjs';
+import { runBuild, cancelBuild, startScheduler, suggestBuild } from './scheduler.mjs';
 import { usageSummary, projectTotals } from './usage.mjs';
 import * as cloud from './cloud.mjs';
 import * as remote from './remote.mjs';
@@ -43,6 +43,7 @@ import * as gates from './gates.mjs';
 import * as focus from './focus.mjs';
 import * as workbench from './workbench.mjs';
 import * as gddedit from './gddedit.mjs';
+import * as devpipe from './pipeline.mjs';
 import * as daily from './daily.mjs';
 import * as jungledocs from './jungledocs.mjs';
 import * as video from './video.mjs';
@@ -50,6 +51,11 @@ import * as video from './video.mjs';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PUBLIC = path.join(ROOT, 'public');
 const argv = process.argv.slice(2);
+// A stray error in a timer or background job is logged, not allowed to stop the server: the page
+// would otherwise show "Failed to fetch" on everything until Ballast is restarted.
+process.on('uncaughtException', (err) => console.error('[ballast] uncaught error (kept running):', err?.stack || err));
+process.on('unhandledRejection', (err) => console.error('[ballast] unhandled rejection (kept running):', err?.stack || err));
+
 const PORT = Number(process.env.BALLAST_PORT || argv.find((a) => /^\d+$/.test(a)) || 4477);
 const HOST = '127.0.0.1';
 const ORIGIN = `http://${HOST}:${PORT}`;
@@ -293,7 +299,16 @@ route('GET', '/api/games/:id/roadmap', (p) => roadmap.publicRoadmap(orch.getGame
 route('POST', '/api/games/:id/roadmap', (p, body) => roadmap.start(p.id, body));
 route('PATCH', '/api/games/:id/roadmap', (p, body) => roadmap.update(p.id, body));
 route('POST', '/api/games/:id/roadmap/audit', (p, body) => levelaudit.start(p.id, body));
+route('GET', '/api/games/:id/build-suggest', (p) => ({ suggestion: suggestBuild(p.id) }));
 route('PATCH', '/api/games/:id/focus', (p, body) => focus.update(p.id, body));
+route('GET', '/api/games/:id/pipeline', (p) => devpipe.publicPipeline(must(orch.getGame(p.id), 'Unknown game')));
+route('PATCH', '/api/games/:id/pipeline', (p, body) => (body?.on !== undefined ? devpipe.setOn(p.id, body.on) : devpipe.publicPipeline(must(orch.getGame(p.id), 'Unknown game'))));
+route('POST', '/api/games/:id/pipeline/goals', (p, body) => devpipe.setGoal(p.id, body || {}));
+route('PATCH', '/api/games/:id/pipeline/tracks/:track', (p, body) => devpipe.updateTrack(p.id, p.track, body || {}));
+route('POST', '/api/games/:id/pipeline/tracks/:track/suggest', (p) => devpipe.suggest(p.id, p.track));
+route('POST', '/api/games/:id/pipeline/goals/:goal/verdict', (p, body) => devpipe.verdict(p.id, p.goal, body || {}));
+route('POST', '/api/games/:id/pipeline/goals/:goal/retry', (p, body) => devpipe.retryCycle(p.id, p.goal, body || {}));
+route('POST', '/api/games/:id/pipeline/tickets/:task', (p, body) => devpipe.moveTicket(p.id, p.task, body || {}));
 route('GET', '/api/games/:id/gdd', (p) => gddedit.publicGdd(must(orch.getGame(p.id), 'Unknown game')));
 route('POST', '/api/games/:id/gdd/import', (p, body) => gddedit.importGdd(p.id, body || {}));
 route('POST', '/api/games/:id/gdd/drafts', (p, body) => gddedit.draft(p.id, body || {}));
@@ -551,6 +566,7 @@ server.listen(PORT, HOST, async () => {
   focus.init();
   workbench.init();
   gddedit.init();
+  devpipe.init();
   daily.init();
   jungledocs.init();
   remote.repairSplitQuestions();

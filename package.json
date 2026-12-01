@@ -4,10 +4,15 @@
   "description": "Multi-account Claude Code orchestrator for agentic game development.",
   "type": "module",
   "private": true,
-  "bin": { "ballast": "src/server.mjs" },
-  "scripts": {
-    "start": "node src/server.mjs",
-    "dev": "node --watch src/server.mjs --no-open"
+  "bin": {
+    "ballast": "src/server.mjs"
   },
-  "engines": { "node": ">=20" }
+  "scripts": {
+    "start": "node src/supervise.mjs",
+    "dev": "node --watch src/server.mjs --no-open",
+    "serve": "node src/server.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
 }

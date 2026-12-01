@@ -12,6 +12,7 @@ import * as orch from './orchestrator.mjs';
 import * as review from './review.mjs';
 import { recordUsage } from './usage.mjs';
 import * as gates from './gates.mjs';
+import * as funnel from './funnel.mjs';
 
 export const LEVELS = [
   { n: 0, name: 'Greybox', text: 'Placeholder art and logic that proves the idea is fun.' },
@@ -256,6 +257,7 @@ export function forecast(game, m) {
 // next level, once. Called after a breakdown and every minute.
 // With production gates on, a section is stocked only up to its gate, which the director moves.
 function backlog(game) {
+  if (funnel.quiet(game)) return 0; // a pipeline goal is active: only it makes work
   const m = active(game);
   const gated = gates.on(game);
   if (!m && !gated) return 0;

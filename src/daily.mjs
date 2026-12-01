@@ -15,6 +15,7 @@ import * as perf from './perf.mjs';
 import * as away from './away.mjs';
 import * as jungledocs from './jungledocs.mjs';
 import { recordUsage } from './usage.mjs';
+import * as funnel from './funnel.mjs';
 
 const HOUR = 3600e3;
 const DAY = 24 * HOUR;
@@ -265,7 +266,7 @@ async function tick() {
       for (const g of db.games.filter((x) => (x.status || 'active') === 'active')) {
         const agents = db.agents.filter((x) => x.gameId === g.id && !x.retired && !x.parentId).length;
         if (!agents || Date.now() - (g.awayWork?.lastAt || 0) < 6 * HOUR) continue;
-        if (claimable(g).length < Math.max(2, agents)) await awayWork(g.id);
+        if (claimable(g).length < Math.max(2, agents) && !funnel.quiet(g)) await awayWork(g.id);
       }
     }
   } catch (err) {

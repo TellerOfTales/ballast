@@ -55,6 +55,28 @@ async function share(game, build, text) {
   }
 }
 
+// A build command for a game that has none, read from its project: web games from package.json
+// (Vite gets relative asset paths, so the build plays from Ballast's play server), Godot from its
+// project file. The director applies it from the Builds tab.
+export function suggestBuild(gameId) {
+  const game = getGame(gameId);
+  if (!game?.repoPath) return null;
+  const roots = [game.subdir && path.join(game.repoPath, game.subdir), game.repoPath].filter(Boolean);
+  for (const root of roots) {
+    let pkg = null;
+    try { pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); } catch { /* none here */ }
+    if (pkg?.scripts?.build) {
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      const install = fs.existsSync(path.join(root, 'package-lock.json')) ? 'npm ci --no-audit --no-fund' : 'npm install --no-audit --no-fund';
+      if (deps.vite || /\bvite\b/.test(pkg.scripts.build)) return { command: `${install} && npm run build -- --base=./`, outputPath: 'dist', why: 'A Vite web game. --base=./ makes its asset paths relative, so the build plays from Ballast.' };
+      if (deps['react-scripts']) return { command: `${install} && npm run build`, outputPath: 'build', why: 'A Create React App project.' };
+      return { command: `${install} && npm run build`, outputPath: 'dist', why: 'Its package.json has a build script. Check the output folder name.' };
+    }
+    if (fs.existsSync(path.join(root, 'project.godot'))) return { command: 'godot --headless --export-release "Web" build/index.html', outputPath: 'build', why: 'A Godot project: needs a Web export preset named "Web" and Godot on PATH.' };
+  }
+  return null;
+}
+
 export async function runBuild(gameId, reason = 'manual', slot = null) {
   const game = getGame(gameId);
   if (!game) throw Object.assign(new Error('Unknown game'), { status: 400 });

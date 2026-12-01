@@ -28,6 +28,7 @@ export const gddDirOf = gddDir;
 // Other GDD sources add themselves here. ownSource: once a game's GDD has versions in Ballast (GDD tab,
 // src/gddedit.mjs), the current version is the GDD every check reads, instead of the pages and files.
 export const extraSources = [];
+import * as funnel from './funnel.mjs';
 export const ownSource = [];
 const state = (game) => (game.gddReview ||= { every: 'off', at: '09:00', day: 1, onlyOnChange: true, status: 'idle' });
 
@@ -305,6 +306,7 @@ export function init() {
     const game = orch.getGame(page.gameId);
     const g = game?.gddReview;
     if (!game || !(running.has(game.id) || g?.lastRunAt || (g?.every && g.every !== 'off'))) return false;
+    if (funnel.quiet(game)) return true; // a pipeline goal is active: the change waits, no tickets
     if (!running.has(game.id) && (game.status || 'active') === 'active') start(game.id).catch(() => {});
     return true;
   });
@@ -312,7 +314,7 @@ export function init() {
     for (const game of db.games) {
       const g = game.gddReview;
       if (!g || g.every === 'off' || !g.nextAt || Date.now() < g.nextAt || running.has(game.id)) continue;
-      if ((game.status || 'active') !== 'active') { g.nextAt = nextRun(g); continue; }
+      if ((game.status || 'active') !== 'active' || funnel.quiet(game)) { g.nextAt = nextRun(g); continue; }
       start(game.id, { scheduled: true }).catch(() => {});
     }
   }, 60e3).unref();

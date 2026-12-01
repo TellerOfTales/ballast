@@ -107,11 +107,35 @@ export function save() {
   saveTimer = setTimeout(flush, 150);
 }
 
+// On Windows another program (antivirus, backup or sync tools, the search indexer) can hold
+// state.json open for a moment, and replacing it then fails with EPERM/EBUSY. That used to crash
+// Ballast. Now it retries briefly, falls back to copying over the file, and if the file is still
+// locked, tries again shortly; a save never takes the server down.
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES']);
 export function flush() {
   clearTimeout(saveTimer);
   const tmp = `${paths.state}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
-  fs.renameSync(tmp, paths.state);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  } catch (err) {
+    console.error(`[ballast] couldn't write ${tmp}: ${err.message}; trying again shortly`);
+    saveTimer = setTimeout(flush, 2000);
+    return;
+  }
+  for (let i = 0; i < 8; i++) {
+    try { fs.renameSync(tmp, paths.state); return; } catch (err) {
+      if (!LOCKED.has(err.code)) { console.error(`[ballast] couldn't save state: ${err.message}`); break; }
+      sleep(40 * (i + 1));
+    }
+  }
+  try {
+    fs.copyFileSync(tmp, paths.state);
+    fs.rmSync(tmp, { force: true });
+  } catch (err) {
+    console.error(`[ballast] state.json is locked by another program (${err.code}); saving again in 2 s`);
+    saveTimer = setTimeout(flush, 2000);
+  }
 }
 flush();
 
