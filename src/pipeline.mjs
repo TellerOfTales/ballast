@@ -19,15 +19,39 @@ import * as roadmap from './roadmap.mjs';
 import * as gdd from './gddreview.mjs';
 import * as jungledocs from './jungledocs.mjs';
 import * as funnel from './funnel.mjs';
+import * as gddtree from './gddtree.mjs';
 import { runBuild } from './scheduler.mjs';
 import { recordUsage } from './usage.mjs';
 
 export const TRACKS = [
-  { id: 'gameplay', label: 'Gameplay', hint: 'Systems in the order the game needs them, level by level.', tags: 'gameplay, design, level, ui, qa' },
-  { id: 'art', label: 'Art', hint: 'Look development first, until the look is defined; then one family at a time (characters, environments, interactables, UI), then the assets.', tags: 'art' },
-  { id: 'audio', label: 'Audio', hint: 'What matters most first (creature cues, survival feedback, ambience), then direction, then the sounds.', tags: 'audio' },
-  { id: 'tech', label: 'Tech', hint: 'Foundations: builds, saving, performance, platforms. Usually passes on its own.', tags: 'backend, tech, build, perf' },
+  { id: 'gameplay', label: 'Gameplay', dept: 'gameplay', hint: 'Systems in the order the game needs them, level by level.', tags: 'gameplay, design, level, ui, qa', stages: [] },
+  {
+    id: 'art', label: 'Art', dept: 'art', hint: 'Look development first, until the look is defined; then one family at a time (characters, environments, interactables, UI), then the assets.', tags: 'art',
+    stages: [
+      { id: 'look', label: 'Look development', hint: 'Reference scenes that define the look: palette, lighting, materials, scale, the camera. Judged on stills and in the build. Stay here until the look is approved.' },
+      { id: 'characters', label: 'Characters', hint: 'The cast and creatures, one family: silhouettes, turnarounds, then in-game models.' },
+      { id: 'environments', label: 'Environments', hint: 'Places, one family: kits, dressing passes, lighting to the approved look.' },
+      { id: 'interactables', label: 'Interactables', hint: 'Things the player picks up and uses: props, pickups, traces.' },
+      { id: 'ui', label: 'UI', hint: 'HUD, menus, prompts, in the approved look and readable.' },
+      { id: 'assets', label: 'Assets', hint: 'Production: the remaining assets, family by family, to the approved look.' },
+    ],
+  },
+  {
+    id: 'audio', label: 'Audio', dept: 'audio', hint: 'What matters most first (creature cues, survival feedback, ambience), then direction, then the sounds.', tags: 'audio',
+    stages: [
+      { id: 'priorities', label: 'Priorities', hint: 'A ranked list of what the player must hear and why (creature cues, survival feedback, ambience), with where each plays. Judged as a document.' },
+      { id: 'direction', label: 'Direction', hint: 'The sound of the game: references, a few test sounds per priority, mix rules. Judged by listening.' },
+      { id: 'sounds', label: 'Sounds', hint: 'The sounds themselves, priority by priority, placed in the build.' },
+    ],
+  },
+  { id: 'tech', label: 'Tech', dept: 'backend', hint: 'Foundations: builds, saving, performance, platforms. Usually passes on its own.', tags: 'backend, tech, build, perf', stages: [] },
 ];
+const stageOf = (tr, t) => tr.stages.find((s) => s.id === t.stage) || tr.stages[0] || null;
+// What a cycle's tickets must hand the director, per track, on top of the build.
+const DELIVER = {
+  art: 'Art is judged by looking: every art ticket publishes its result as images (renders, sheets, in-game screenshots from the build, before and after) to the artifact shelf, so they show on the Pipeline card beside the build.',
+  audio: 'Audio is judged by listening: every audio ticket publishes its sounds (or, for priorities, the document) to the artifact shelf with where each one plays, so the director hears them on the Pipeline card, and places them in the build where it can.',
+};
 const LEVELS = ['L0 Greybox', 'L1 Functional', 'L2 Polished', 'L3 Ship'];
 const must = (v, msg, status = 400) => { if (!v) throw Object.assign(new Error(msg), { status }); return v; };
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
@@ -77,7 +101,7 @@ export function setGoal(gameId, body = {}) {
   const cur = p.tracks[track].goal;
   must(!cur || cur.status !== 'active' || body.replace, `${TRACKS.find((t) => t.id === track).label} already has a goal: "${cur?.title}". Mark it hit or stop it first.`);
   if (cur?.status === 'active') { cur.status = 'stopped'; p.tracks[track].done.push(cur); }
-  const secs = (body.sectionIds || []).filter((id) => game.roadmap?.features?.some((f) => f.id === id));
+  const secs = (body.sectionIds || []).filter((id) => gddtree.isNode(game, id));
   const goal = {
     id: uid('goal'), track, title: must(String(body.title || '').trim(), 'Name the goal.').slice(0, 140),
     text: String(body.text || '').trim().slice(0, 4000), loq: Math.max(0, Math.min(3, Number(body.loq) || 0)),
@@ -95,6 +119,7 @@ export function updateTrack(gameId, track, body = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
   const t = must(state(game).tracks[track], 'Unknown track');
   if (body.review) t.review = body.review === 'auto' ? 'auto' : 'director';
+  if (body.stage) { const tr = TRACKS.find((x) => x.id === track); if (tr.stages.some((s) => s.id === body.stage)) { t.stage = body.stage; t.suggestion = null; post(game, `${tr.label} moves to ${stageOf(tr, t).label}.`); } }
   if (body.stop && t.goal) { t.goal.status = 'stopped'; t.done.push(t.goal); post(game, `${track} goal "${t.goal.title}" stopped.`); t.goal = null; }
   save(); changed();
   setTimeout(() => orch.wakeIdle(game.id), 300);
@@ -143,16 +168,16 @@ export function suggest(gameId, track) {
       cwd: game.repoPath,
       args: ['--model', db.settings.pipelineModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', gdd.gddDirOf(game), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(SUGGEST_SCHEMA)],
       prompt: `Suggest the next ${tr.label.toLowerCase()} goal for "${game.name}", the way an experienced producer would sequence production. ${tr.hint}
-One goal: small enough to reach in a few short build-and-playtest cycles, judged by playing a build, at the lowest level of quality that proves it (usually L0 Greybox for new systems, L1 Functional once it plays). Respect the director's direction above all: follow the order they asked for (for example, a level first, or one system before another).
+${stageOf(tr, t) ? `The track is at the ${stageOf(tr, t).label} stage: ${stageOf(tr, t).hint} Suggest a goal in this stage; if this stage looks done, say so in why and suggest the first goal of the next stage (${tr.stages.map((s) => s.label).join(' → ')}).\n` : ''}One goal: small enough to reach in a few short build-and-playtest cycles, judged by playing a build${DELIVER[track] ? ' and looking at or listening to what the cycle publishes' : ''}, at the lowest level of quality that proves it (usually L0 Greybox for new systems, L1 Functional once it plays). Point it at the narrowest GDD parts it covers: subsections where they exist. Respect the director's direction above all: follow the order they asked for (for example, a level first, or one system before another).
 
 The GDD: ${files.join(', ') || '(none found)'}. Read it, and the code, to see what exists.
-${game.roadmap?.features?.length ? `Its sections (ids for sectionIds): ${game.roadmap.features.map((f) => `${f.id} ${f.name} (now L${roadmap.levelOf(game, f)})`).join('; ')}` : ''}
+${game.roadmap?.features?.length ? `Its sections and subsections (ids for sectionIds):\n${gddtree.outline(game)}` : ''}
 Goals already hit on this track:\n${done || '(none)'}
 The director's recent notes, newest last:\n${notes || '(none)'}${jungledocs.forRun(game).text}`,
     });
     if (result) recordUsage({ account: acct, gameId: game.id, kind: 'pipeline-suggest', result });
     const out = must(result?.structured_output, clip(result?.result, 300) || 'No suggestion came back.');
-    t.suggestion = { status: 'ready', at: Date.now(), ...out, sectionIds: (out.sectionIds || []).filter((id) => game.roadmap?.features?.some((f) => f.id === id)) };
+    t.suggestion = { status: 'ready', at: Date.now(), ...out, sectionIds: (out.sectionIds || []).filter((id) => gddtree.isNode(game, id)) };
   })().catch((err) => { t.suggestion = { status: 'error', error: err.message, at: Date.now() }; }).finally(() => { busy.delete(key); save(); changed(); });
   return publicPipeline(game);
 }
@@ -165,7 +190,7 @@ const CYCLE_SCHEMA = {
   properties: {
     summary: { type: 'string', description: 'One or two sentences: what this cycle adds, so the build shows it.' },
     reuse: { type: 'array', items: { type: 'integer' }, description: 'Numbers of open board tickets that belong in this cycle as they are.' },
-    tasks: { type: 'array', items: { type: 'object', required: ['title', 'detail'], properties: { title: { type: 'string', description: 'Starts with a department tag like [gameplay] or [art].' }, detail: { type: 'string', description: 'What to do, and how the director reaches and checks it in the build.' } } } },
+    tasks: { type: 'array', items: { type: 'object', required: ['title', 'detail'], properties: { title: { type: 'string', description: 'Starts with a department tag like [gameplay] or [art].' }, detail: { type: 'string', description: 'What to do, and how the director reaches and checks it in the build.' }, part: { type: 'string', description: 'The id of the GDD section or subsection this ticket develops, from the list.' } } } },
     testPlan: { type: 'array', items: { type: 'string' }, description: 'Steps for the director: how to reach it in the build (menu path, gym link, keys) and what to try.' },
     judge: { type: 'string', description: 'What decides whether the goal is hit at its level, in one or two sentences.' },
   },
@@ -185,16 +210,19 @@ function planCycle(game, goal, { notes = '' } = {}) {
     const size = state(game).cycleSize || 6;
     const open = db.tasks.filter((t) => t.gameId === game.id && ['open', 'blocked'].includes(t.status)).map((t) => `#${t.num} [${t.status}${(t.priority ?? 1) >= 3 ? ', urgent' : ''}] ${t.title}`).slice(-150).join('\n');
     const prev = goal.cycles.slice(0, -1).map((c) => `Cycle ${c.n}: ${c.summary || ''}${c.verdictNotes ? ` Director after playing it: ${c.verdictNotes}` : ''}`).join('\n');
-    const secs = (game.roadmap?.features || []).filter((f) => goal.sectionIds.includes(f.id)).map((f) => `${f.name}: ${f.summary} At ${LEVELS[goal.loq]}: ${f.levels?.[goal.loq]?.done || ''}`).join('\n');
+    const secs = goal.sectionIds.map((id) => `- ${gddtree.describe(game, id, goal.loq)}`).filter((s) => s.length > 2).join('\n');
+    const tr = TRACKS.find((x) => x.id === goal.track);
+    const stage = stageOf(tr, state(game).tracks[goal.track]);
     const { result } = await claude.runQuick({
       account: acct,
       cwd: game.repoPath,
       args: ['--model', db.settings.pipelineModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', gdd.gddDirOf(game), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(CYCLE_SCHEMA)],
       prompt: `${game.subdir ? `This game's own folder is ${game.subdir}/.\n\n` : ''}Plan cycle ${n} of the ${goal.track} goal for "${game.name}":
 "${goal.title}" to ${LEVELS[goal.loq]}. ${goal.text}
-${secs ? `\nThe GDD sections it covers:\n${secs}\n` : ''}
-A cycle is a small batch of work (at most ${size} tickets) that ends in a build the director plays. Pick the next steps toward the goal that make the biggest visible difference in the build, smallest first. Reuse open tickets below that fit as they are (by number); add new ones only for what's missing. Nothing beyond the goal or past ${LEVELS[goal.loq]}. Every ticket says how the director reaches and checks it in the build.
-Then write the test plan the director follows on the build (how to get there, keys, gym links, what to try) and what decides whether the goal is hit. The director plays the BUILT game from Ballast's Play button, not a dev server: never tell them to run npm or any command. For a web game, name pages and options as paths inside the build written in backticks, e.g. \`tunnel.html?play&survival=fast\` (they become links to the build).
+${secs ? `\nThe GDD parts it covers (give each new ticket the id of the part it develops):\n${secs}\n` : ''}${stage ? `\nThe ${tr.label.toLowerCase()} track is at the ${stage.label} stage: ${stage.hint}\n` : ''}
+A cycle is a small batch of work (at most ${size} tickets) that ends in a build the director plays. Pick the next steps toward the goal that make the biggest visible difference in the build, smallest first. Reuse open tickets below that fit as they are (by number); add new ones only for what's missing. Nothing beyond the goal or past ${LEVELS[goal.loq]}. Every ticket says how the director reaches and checks it in the build.${DELIVER[goal.track] ? `\n${DELIVER[goal.track]}` : ''}
+When a system is easier to judge on its own than inside the whole game, one ticket can build a gym for it: a page in the build (for a web game, gyms/<name>.html) that loads straight into that system with live tuning controls and readouts, and the test plan links it.
+Then write the test plan the director follows on the build (how to get there, keys, gym links, what to try${DELIVER[goal.track] ? ', what to look at or listen to on the card' : ''}) and what decides whether the goal is hit. The director plays the BUILT game from Ballast's Play button, not a dev server: never tell them to run npm or any command. For a web game, name pages and options as paths inside the build written in backticks, e.g. \`tunnel.html?play&survival=fast\` (they become links to the build).
 
 GDD: ${files.join(', ') || '(none found)'}.
 ${prev ? `Earlier cycles:\n${prev}\n` : ''}${notes ? `\nThe director's notes after playing the last cycle's build (this cycle answers them first):\n${notes}\n` : ''}
@@ -211,6 +239,8 @@ ${open || '(none)'}${jungledocs.forRun(game).text}`,
     for (const x of (out.tasks || []).slice(0, Math.max(0, size - ids.length))) {
       const t = orch.addTask(game.id, { title: x.title.trim().slice(0, 200), detail: `${x.detail}\n\nPipeline: ${goal.track} goal "${goal.title}" (to ${LEVELS[goal.loq]}), cycle ${n}.`, createdBy: 'Pipeline' });
       Object.assign(t, { goalId: goal.id, cycle: n });
+      const part = gddtree.nodeOf(game, x.part) || (goal.sectionIds.length === 1 && gddtree.nodeOf(game, goal.sectionIds[0]));
+      if (part) Object.assign(t, { featureId: part.section.id, level: goal.loq, ...(part.sub ? { subId: part.sub.id } : {}) });
       ids.push(t.id);
     }
     Object.assign(cycle, { status: 'building', taskIds: ids, summary: clip(out.summary, 600), testPlan: (out.testPlan || []).map((s) => clip(s, 400)).slice(0, 12), judge: clip(out.judge, 400) });
@@ -254,6 +284,7 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', auto = false }
     for (const f of (game.roadmap?.features || []).filter((x) => goal.sectionIds.includes(x.id))) {
       if ((f.base ?? -1) < goal.loq) roadmap.update(game.id, { feature: { id: f.id, base: goal.loq } });
     }
+    gddtree.markHit(game, goal.sectionIds, goal.loq);
     const t = state(game).tracks[goal.track];
     t.done.push(goal);
     t.goal = null;
@@ -312,12 +343,14 @@ export function publicPipeline(game) {
     const g = t.goal;
     const c = cycleOf(g);
     const mine = c ? c.taskIds.map((id) => tasks.find((x) => x.id === id)).filter(Boolean) : [];
+    const media = c ? db.artifacts.filter((a) => a.gameId === game.id && a.taskId && c.taskIds.includes(a.taskId)).slice(-24).map((a) => ({ id: a.id, gameId: a.gameId, title: a.title, kind: a.kind, entry: a.entry, description: clip(a.description, 200) })) : [];
     return {
-      ...tr, review: t.review, suggestion: t.suggestion || null,
+      ...tr, review: t.review, suggestion: t.suggestion || null, stage: stageOf(tr, t)?.id || null,
+      deptPending: tasks.filter((x) => x.discipline === tr.dept && x.review?.state === 'pending').length,
       done: t.done.slice(-8).reverse().map((x) => ({ id: x.id, title: x.title, loq: x.loq, status: x.status, cycles: x.cycles.length, at: x.hitAt || x.createdAt })),
       goal: g && {
         ...g, planning: busy.has(`${game.id}:plan:${g.id}`),
-        cycle: c && { ...c, tickets: mine.map((x) => ({ id: x.id, num: x.num, title: x.title, status: x.status, claimedBy: x.claimedBy ? orch.getAgent(x.claimedBy)?.name : null })), build: c.buildId ? db.builds.find((b) => b.id === c.buildId) || null : null },
+        cycle: c && { ...c, tickets: mine.map((x) => ({ id: x.id, num: x.num, title: x.title, status: x.status, claimedBy: x.claimedBy ? orch.getAgent(x.claimedBy)?.name : null, part: x.subId || x.featureId ? gddtree.nameOf(game, x.subId || x.featureId) : null })), media, build: c.buildId ? db.builds.find((b) => b.id === c.buildId) || null : null },
       },
     };
   };

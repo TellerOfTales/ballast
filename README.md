@@ -534,7 +534,7 @@ Ballast keeps the GDD as numbered Markdown versions (`~/.ballast/gdd/<game>/`) a
 
 Ballast is built around how a director makes a game: play, notice, write a note, get one specific thing tweaked, play again. These are the places to do that on one thing at a time.
 
-- **How sections are cut** (Sections tab). Choose the scheme the GDD breakdown follows: **Systems** (one section per system, its rules, numbers and feedback, with content inside the system it exercises), **Features**, **Content** (levels, characters, items) or **Player journey**, and add your own instructions ("one section per system: digging, power, air, clients…; art direction is its own section"). Each section gets a kind (system, content, character, level…). **Re-break the GDD this way** keeps the gate and tickets of sections that keep their name; tickets of sections that disappear go back to "no section" for **Sort into sections**.
+- **How sections are cut** (GDD tab, Gates view). Choose the scheme the GDD breakdown follows: **Systems** (one section per system, its rules, numbers and feedback, with content inside the system it exercises), **Features**, **Content** (levels, characters, items) or **Player journey**, and add your own instructions ("one section per system: digging, power, air, clients…; art direction is its own section"). Each section gets a kind (system, content, character, level…). **Re-break the GDD this way** keeps the gate and tickets of sections that keep their name; tickets of sections that disappear go back to "no section" for **Sort into sections**.
 - **Gyms** (on a section's card). **Ask for a gym** and say what you want in it. The ticket asks for a test scene that opens directly (a URL query, dev menu or one command) into that one system, with its tuning numbers as live controls, readouts, presets and a one-action reset, built into the game's own code (the engine's way, for Jungle games) without touching the real game's balance. The agent ends its report with `GYM: <how to open it>`, which Ballast puts on the card with a copy link. Notes sent from the gym's box go to that section, so their tickets land there. **Ask for changes** adds to the same gym. Gym tickets go ahead whatever the gates or focuses say.
 - **Art subjects** (Art tab). A character, creature, level, environment, prop, UI or effect with a brief, a section, reference targets (the tab's quality targets) and other references. Each **round** is a ticket carrying the brief, the references, your notes on the earlier rounds and what the last round changed, and asks for captures from the same views every round (turnarounds for characters, fixed camera positions for levels), named by round. Rounds show newest first with their captures, so you compare them side by side. When a round is done: write notes and start the next round, **Approve** it, or **Pause**. A new round waits until the last one is done, and art rounds go ahead whatever the gates or focuses say.
 
@@ -547,9 +547,21 @@ The **Pipeline** tab is where a game is directed, and the tab a game opens on. W
 - **A build.** When the cycle's tickets are done, Ballast builds the game. If the build fails: **Have an agent fix it** or **Try the build again**.
 - **Test and verdict.** Play the build from the card (with the test plan and any ready gyms beside it), then **Hit** (the goal is reached; its sections move to that level) or **Iterate** (your notes become the next cycle's tickets).
 - **Review per track.** Each track is *You judge* or *Passes on its own*. Tech passes on its own by default: a cycle that builds is marked hit without you.
+- **Stages for art and audio.** Art runs Look development → Characters → Environments → Interactables → UI → Assets; Audio runs Priorities → Direction → Sounds. The stage strip on the card shows where the track is (click a stage to move it). Suggestions stay in the current stage and say when it looks done. Art and audio tickets publish what they made (images, sounds, the priorities document), and the card shows it under **Look and listen** beside the build.
+- **Gyms.** When a system is easier to judge on its own, a cycle can include a gym ticket, and the test plan links it. For web games a gym is a page inside the build (`gyms/hunger.html`), so every build links its gyms: on the Builds tab, on the Pipeline card, and in the GDD tree.
+- **Parts of the GDD.** Goals point at sections or subsections of the GDD tree. Each new ticket is filed under the part it develops, and a hit raises those parts' levels.
+- The card shows how much of that department's work waits for your review (**N to review** opens the department tab).
 - The **On** switch turns the pipeline off, and the game goes back to the board, focuses and gates.
 
-The tab bar keeps Pipeline, GDD, Builds, Feed, Board and Settings in front; **More** shows the department tabs, Agents, Roadmap, Sections, Gameplay Loop, Performance, Budget and Artifacts.
+The tab bar keeps Pipeline, GDD, Builds, Feed, Board and Settings in front; **More** shows the department tabs, Agents, Performance, Budget and Artifacts. Sections (now *Gates*), Roadmap and Gameplay Loop are views inside the GDD tab.
+
+## GDD tree
+
+The GDD tab opens on **Tree**: every section of the GDD (the roadmap breakdown), each split into the parts you judge one at a time (Survival → Dehydration, Hunger, Fear). **Break into subsections** has Claude read the GDD and the code and split a section, with what L0-L3 mean for each part and an estimate of where it stands (shown with a `?` until a goal is hit or you set the level). Breaking down again keeps the parts it still recognises, with their levels and notes; you can also add, reorder, rename and remove parts by hand.
+
+- **Notes edit the GDD.** A note on any part becomes a GDD draft: exact edits plus questions where it can't decide. The draft shows right there to answer, revise or accept, and accepting saves the next GDD version, writes it back where the GDD lives, and re-reads that section's parts.
+- **Make this a goal** starts a Pipeline goal on that part, one level above where it stands. **Ask for a gym** asks for a gym for just that part.
+- The other views: **Document** (versions, drafts, the full text), **Gates** (production gates per section), **Roadmap** and **Gameplay Loop**.
 
 ## Focus
 
@@ -559,17 +571,17 @@ What you want worked on right now, in your own words. On the Board tab, **+ Writ
 - Saving has Claude match the board's tickets to it (each gets a ★ focus tag). Triage tags new tickets with the focuses they serve, and tickets from anywhere else (roadmap, audits, the GDD check) are matched every 10 minutes.
 - **Plan tickets for it** reads the GDD and the code, says where the focus stands in the game today, and adds the board-sized tickets still missing (up to 8), tagged with their section and level.
 - Agents are told the focus with every hand-off, so they lean their work toward it and add tickets for gaps they notice.
-- A focus never pulls work past a section gate; the card shows how many of its tickets wait above one. Focuses show in the game's header; Pause, Resume, Edit and remove them from the card. The Sections tab's per-department focus (by section) works alongside it.
+- A focus never pulls work past a section gate; the card shows how many of its tickets wait above one. Focuses show in the game's header; Pause, Resume, Edit and remove them from the card. The Gates view's per-department focus (by section) works alongside it.
 
 ## Sections and production gates
 
-For when a game needs one part honed for a while instead of everything moving at once. The **Sections** tab shows the GDD broken into sections (the roadmap breakdown's features), each with what L0 Greybox, L1 Functional, L2 Polished and L3 Ship mean for it. A game with no breakdown gets one from the tab.
+For when a game needs one part honed for a while instead of everything moving at once. The GDD tab's **Gates** view shows the GDD broken into sections (the roadmap breakdown's features), each with what L0 Greybox, L1 Functional, L2 Polished and L3 Ship mean for it. A game with no breakdown gets one from the tab.
 
 - **Gates.** Each section has a level-of-quality gate: Hold, L0, L1, L2 or L3. The team builds a section up to its gate and no further. Tickets above it wait (the card says why), the roadmap and the level audit don't stock past it, and agents are told not to start a section's next level. When a section meets its gate it's marked *at its gate · your call*, and the tab's count shows how many are waiting. Only you move a gate: pick a level, or press **Pass to L2**. **Hold** stops all work on a section. Starting gates are each section's target in the current milestone, so switching gates on stops nothing in flight. The **Production gates** switch turns them off, and the milestones drive the work again.
 - **Production gate sets.** Named sets of section targets, kept in order: First playable, Vertical slice, Art pass 1. **New gate set** starts from the gates you have now; set each section's target, or *Leave* to keep it as it is. **Apply** moves every gate in the set at once, and work for gates that opened starts right away. Each set shows how many of its sections have reached their targets. Nothing moves on by itself.
 - **Focus.** Each department (gameplay, art, audio, backend) can focus on chosen sections: **These first** puts their tickets ahead of the rest (urgent tickets still come first), **Only these** holds that department's other tickets.
 - **Tickets know their section.** Triage gives every ticket the section it develops and the level it works toward. Each section has its own note box: a note sent from it lands its tickets in that section, at or under its gate unless it asks for the next level. **Sort N tickets into sections** has Claude place older open tickets (or marks them as groundwork no section owns).
-- A section's level still rises when every ticket at a level is done, so a section can show L2 on tickets alone. The level audit (Roadmap tab) checks levels against the game itself.
+- A section's level still rises when every ticket at a level is done, so a section can show L2 on tickets alone. The level audit (GDD tab, Roadmap view) checks levels against the game itself.
 
 ## Artifacts
 
@@ -624,10 +636,11 @@ builds/<game>/<id>/   build.log + output/
 | `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, accepting and writing back |
 | `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds |
 | `src/pipeline.mjs` | Pipeline tab: one goal per track, cycles of tickets, builds when a cycle is done, Hit/Iterate verdicts, suggested goals |
+| `src/gddtree.mjs` | GDD tree: subsections per section, breakdowns from the GDD and code, notes that become GDD drafts, part levels |
 | `src/funnel.mjs` | keeps the other ticket makers quiet while a pipeline goal is active |
 | `src/supervise.mjs` | runs Ballast and starts it again when it stops; crash log and timestamped server logs |
 | `src/focus.mjs` | Focuses: the director's written focus, ticket matching, claim order, planning the missing tickets |
-| `src/gates.mjs` | Sections tab: level-of-quality gates per GDD section, production gate sets, department focus, sorting tickets into sections |
+| `src/gates.mjs` | GDD tab, Gates view: level-of-quality gates per GDD section, production gate sets, department focus, sorting tickets into sections |
 | `src/worksplit.mjs` | work split with Jungle Studio per discipline, strict Jungle Engine mode and its PR file check, repo-wide maintenance tickets |
 | `src/loops.mjs` | Gameplay Loop tab: loop audit (six stage tests), where the work went, loop models and sliders, per-loop conversation, Lock In Changes |
 | `public/loopmath.js` | the formula engine for loop models (browser and server) |

@@ -8,7 +8,8 @@ const S = {
   usage: null,
   view: load('view') || 'studio', // 'studio' or 'game'
   gameId: load('gameId'),
-  tab: load('tab') || 'pipeline',
+  tab: ['sections', 'roadmap', 'loops'].includes(load('tab')) ? 'gdd' : load('tab') || 'pipeline',
+  gddView: load('gddView') || 'tree',
   agentId: null,
   shellKey: '',
   feeds: {},
@@ -345,9 +346,6 @@ function renderTabs() {
   const more = [
     ...S.st.disciplines.map((d) => [d.id, d.label, policyOf(g, d.id) === 'skip' ? '' : pendingIn(d.id) || '']),
     ['agents', 'Agents', agents.length ? `${running}/${agents.length}` : ''],
-    ['roadmap', 'Roadmap', ''],
-    ['sections', 'Sections', S.st.roadmaps?.[g.id]?.features?.filter((f) => f.gate >= 0 && f.level >= f.gate).length || ''],
-    ['loops', 'Gameplay Loop', ''],
     ['perf', 'Performance', ''],
     ['budget', 'Budget', ''],
     ['artifacts', 'Artifacts', arts || ''],
@@ -426,12 +424,29 @@ function buildShell() {
     case 'roadmap':
       v.innerHTML = '<div class="scroll pad roadmap" style="flex:1" id="roadmap"></div>';
       break;
-    case 'gdd':
-      v.innerHTML = '<div class="scroll pad" style="flex:1" id="gddtab"></div>';
-      delete GDDV.data[g.id];
-      delete GDDV.sig[g.id];
-      renderGdd();
+    case 'gdd': {
+      const gv = S.gddView || 'tree';
+      const nav = `<div class="gdd-nav">${GDD_VIEWS.map(([id, label]) => `<button class="${gv === id ? 'active' : ''}" data-act="tab" data-tab="${id}">${label}</button>`).join('')}</div>`;
+      if (gv === 'doc') {
+        v.innerHTML = nav + '<div class="scroll pad" style="flex:1" id="gddtab"></div>';
+        delete GDDV.data[g.id];
+        delete GDDV.sig[g.id];
+        renderGdd();
+      } else if (gv === 'sections') {
+        v.innerHTML = nav + '<div class="scroll pad" style="flex:1" id="sections"></div>';
+        renderSections();
+      } else if (gv === 'roadmap') {
+        v.innerHTML = nav + '<div class="scroll pad roadmap" style="flex:1" id="roadmap"></div>';
+      } else if (gv === 'loops') {
+        v.innerHTML = nav + '<div class="scroll pad loops" style="flex:1" id="loops"></div>';
+        delete LOOPS.data[g.id];
+        renderLoops();
+      } else {
+        v.innerHTML = nav + '<div class="scroll pad" style="flex:1" id="gddtree"></div>';
+        renderTree(true);
+      }
       break;
+    }
     case 'sections':
       v.innerHTML = '<div class="scroll pad" style="flex:1" id="sections"></div>';
       renderSections();
@@ -497,7 +512,7 @@ function buildShell() {
 const shellKey = () => S.view === 'setup' ? `setup|${S.setupStep || 0}` : S.view === 'studio'
   ? `studio|${S.st.games.map((g) => g.id + g.name + statusOf(g)).join()}|${S.st.accounts.length > 0}|${S.st.accounts.some((a) => a.loggedIn)}`
   : S.view === 'inbox' ? `inbox|${S.st.accounts.length > 0}`
-    : `${S.gameId}|${S.tab}|${S.tab === 'settings' ? statusOf(game()) : ''}|${S.st.accounts.length > 0}|${!!game()}|${!game() && S.st.accounts.some((a) => a.loggedIn)}`;
+    : `${S.gameId}|${S.tab}|${S.tab === 'gdd' ? S.gddView : ''}|${S.tab === 'settings' ? statusOf(game()) : ''}|${S.st.accounts.length > 0}|${!!game()}|${!game() && S.st.accounts.some((a) => a.loggedIn)}`;
 
 function renderLive() {
   if (shellKey() !== S.shellKey) buildShell();
@@ -523,7 +538,7 @@ function renderLive() {
     case 'board': renderBoard(); break;
     case 'roadmap': renderRoadmap(); break;
     case 'sections': renderSections(); break;
-    case 'gdd': renderGdd(); break;
+    case 'gdd': ({ doc: renderGdd, sections: renderSections, roadmap: renderRoadmap, tree: renderTree })[S.gddView || 'tree']?.(); break;
     case 'builds': renderBuilds(); break;
     case 'artifacts': renderArtifacts(); renderCloudArtifacts(); break;
   }
@@ -1588,12 +1603,12 @@ async function loadLoops(gid = S.gameId) {
   LOOPS.loading[gid] = true;
   try { LOOPS.data[gid] = await api('GET', `/api/games/${gid}/loops`); } catch (err) { fail(err); LOOPS.data[gid] = null; }
   LOOPS.loading[gid] = false;
-  if (S.tab === 'loops' && S.gameId === gid) renderLoops();
+  if (onView('loops') && S.gameId === gid) renderLoops();
 }
 
 // Server says something changed (an audit, an answer, a lock-in): reload, but never mid-drag.
 function loopsChanged(gid) {
-  if (S.tab !== 'loops' || S.gameId !== gid) { delete LOOPS.data[gid]; return; }
+  if (!onView('loops') || S.gameId !== gid) { delete LOOPS.data[gid]; return; }
   if (LOOPS.dragging) { LOOPS.stale = true; return; }
   clearTimeout(LOOPS.reload);
   LOOPS.reload = setTimeout(() => loadLoops(gid), 250);
@@ -1932,8 +1947,8 @@ document.addEventListener('change', (e) => {
   }
 });
 document.addEventListener('pointerup', () => { if (LOOPS.dragging) setTimeout(() => { LOOPS.dragging = false; if (LOOPS.stale) { LOOPS.stale = false; loopsChanged(S.gameId); } }, 50); });
-document.addEventListener('mousemove', (e) => { if (S.tab === 'loops' && e.target.closest?.('.lp-svg')) lpHover(e); });
-document.addEventListener('mouseout', (e) => { if (S.tab === 'loops' && e.target.classList?.contains('lp-hit') && !e.relatedTarget?.closest?.('.lp-svg')) lpHover({ ...e, type: 'mouseleave', target: e.target }); });
+document.addEventListener('mousemove', (e) => { if (onView('loops') && e.target.closest?.('.lp-svg')) lpHover(e); });
+document.addEventListener('mouseout', (e) => { if (onView('loops') && e.target.classList?.contains('lp-hit') && !e.relatedTarget?.closest?.('.lp-svg')) lpHover({ ...e, type: 'mouseleave', target: e.target }); });
 
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-lp]');
@@ -2399,7 +2414,8 @@ function gymBits(g, f) {
 
 function gymAskModal(sectionId, gymId) {
   const g = game();
-  const f = S.st.roadmaps[g.id].features.find((x) => x.id === sectionId);
+  const node = treeNode(g, sectionId);
+  const f = node && { name: node.sub ? `${node.section.name} › ${node.sub.name}` : node.section.name };
   modal({
     title: gymId ? `Change the ${f.name} gym` : `A gym for ${f.name}`,
     body: `<p class="hint">${gymId ? 'What should change in the gym?' : `Ballast asks for a test scene that loads straight into ${esc(f.name)}, with its tuning numbers as live controls, readouts and a quick reset. Add what you want in it.`}</p>
@@ -2859,7 +2875,7 @@ function playButtons(b) {
     ${p.apk ? `<button class="ghost small" data-act="build-quest" data-id="${b.id}" ${busy(b.quest) ? 'disabled' : ''} title="${esc(p.apk)}">${busy(b.quest) ? 'Installing…' : 'Install on Quest'}</button>` : ''}
     <button class="ghost small" data-act="build-itch" data-id="${b.id}" ${busy(b.itch) ? 'disabled' : ''} title="${g?.itch?.target ? `Push to itch.io/${esc(g.itch.target)}` : 'Set your itch.io page in Settings first'}">${busy(b.itch) ? 'Uploading…' : 'Upload to itch.io'}</button>
     ${state(b.quest, 'Quest')}${state(b.itch, `itch.io ${b.itch?.channel || ''}`)}
-  </div>`;
+  </div>${buildGyms(b)}`;
 }
 
 function buildCard(b) {
@@ -5093,7 +5109,9 @@ function pipeTrack(g, t) {
   const stepAt = !c ? 0 : { planning: 0, error: 0, building: 1, 'building-game': 1, 'build-failed': 1, testing: 2, judged: 3 }[c.status] ?? 0;
   const sugg = t.suggestion;
   const head = `<div class="row" style="gap:8px"><h3 class="grow" style="margin:0">${t.label}</h3>
-    <select class="mini" data-pipe-review="${t.id}" title="Who passes this track's goals">${[['director', 'You judge'], ['auto', 'Passes on its own']].map(([v, l]) => `<option value="${v}"${t.review === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`;
+    ${t.deptPending ? `<button class="ghost small" data-act="tab" data-tab="${t.dept}" title="Work waiting for your review in the ${esc(t.label)} department">${t.deptPending} to review</button>` : ''}
+    <select class="mini" data-pipe-review="${t.id}" title="Who passes this track's goals">${[['director', 'You judge'], ['auto', 'Passes on its own']].map(([v, l]) => `<option value="${v}"${t.review === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+    ${t.stages?.length ? `<div class="pipe-stages">${t.stages.map((s, i) => { const at = t.stages.findIndex((y) => y.id === t.stage); return `<button class="${s.id === t.stage ? 'now' : i < at ? 'done' : ''}" data-act="pipe-stage" data-track="${t.id}" data-stage="${s.id}" title="${esc(s.hint)}">${esc(s.label)}</button>`; }).join('<i>›</i>')}</div>` : ''}`;
   if (!goal) {
     return `<div class="card pipe-track">${head}<p class="hint" style="margin:4px 0 8px">${esc(t.hint)}</p>
       ${sugg?.status === 'thinking' ? '<p class="hint">Reading the GDD and the code to suggest what comes first…</p>'
@@ -5105,22 +5123,23 @@ function pipeTrack(g, t) {
       <div class="row" style="gap:6px;margin-top:8px"><button class="${sugg?.status === 'ready' ? 'ghost' : 'primary'} small" data-act="pipe-suggest" data-track="${t.id}"${sugg?.status === 'thinking' ? ' disabled' : ''}>${sugg?.status === 'ready' ? 'Suggest another' : 'Suggest the next goal'}</button><button class="ghost small" data-act="pipe-goal" data-track="${t.id}">Write a goal</button></div>
       ${t.done.length ? `<div class="hint" style="margin:8px 0 0">Done: ${t.done.map((x) => `${x.status === 'hit' ? '✓' : '✕'} ${esc(x.title)}`).join(' · ')}</div>` : ''}</div>`;
   }
-  const secs = (S.st.roadmaps?.[g.id]?.features || []).filter((f) => goal.sectionIds.includes(f.id));
   const build = c?.buildId ? S.st.builds.find((b) => b.id === c.buildId) || c.build : null;
-  const gyms = (g.gyms || []).filter((x) => x.status === 'ready' && (!secs.length || secs.some((f) => f.id === x.sectionId)));
+  const gyms = (g.gyms || []).filter((x) => x.status === 'ready' && !gymPageOf(x) && goal.sectionIds.some((id) => id === x.sectionId || id === x.subId));
+  const media = c?.media || [];
   return `<div class="card pipe-track active">${head}
-    <div style="margin-top:6px"><b>${esc(goal.title)}</b> <span class="pill">to ${PIPE_LOQ[goal.loq]}</span>${secs.map((f) => ` <span class="pill">${esc(f.name)}</span>`).join('')}</div>
+    <div style="margin-top:6px"><b>${esc(goal.title)}</b> <span class="pill">to ${PIPE_LOQ[goal.loq]}</span>${goal.sectionIds.map((id) => ` <span class="pill link" data-act="tree-open" data-id="${id}" title="Open it in the GDD tree">${esc(treeName(g, id))}</span>`).join('')}</div>
     ${goal.text ? `<div class="fx-text">${esc(goal.text)}</div>` : ''}
     <div class="pipe-steps">${steps.map((s, i) => `<span class="${i < stepAt ? 'done' : i === stepAt ? 'now' : ''}">${s}</span>`).join('<i>›</i>')}</div>
     ${!c || c.status === 'planning' || goal.planning ? `<p class="hint">Planning cycle ${c?.n || 1}: a few tickets and how you'll test them…</p>` : ''}
     ${c?.status === 'error' ? `<p style="color:var(--red)">${esc(c.error || 'Planning failed.')}</p><button class="primary small" data-act="pipe-retry" data-goal="${goal.id}">Plan it again</button>` : ''}
     ${c && c.summary ? `<div class="pipe-cycle"><b>Cycle ${c.n}</b> <span class="hint" style="display:inline;margin:0">${esc(c.summary)}</span>
-      <ul class="pipe-tickets">${c.tickets.map((x) => `<li class="${x.status}"><span class="pipe-tick">${x.status === 'done' ? '✓' : x.status === 'claimed' ? '◐' : x.status === 'blocked' ? '!' : '○'}</span> <span class="link" data-act="thread-open" data-id="${x.id}">#${x.num}</span> ${esc(x.title)}${x.claimedBy && x.status === 'claimed' ? ` <span class="hint" style="display:inline;margin:0">· ${esc(x.claimedBy)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
+      <ul class="pipe-tickets">${c.tickets.map((x) => `<li class="${x.status}"><span class="pipe-tick">${x.status === 'done' ? '✓' : x.status === 'claimed' ? '◐' : x.status === 'blocked' ? '!' : '○'}</span> <span class="link" data-act="thread-open" data-id="${x.id}">#${x.num}</span> ${esc(x.title)}${x.claimedBy && x.status === 'claimed' ? ` <span class="hint" style="display:inline;margin:0">· ${esc(x.claimedBy)}</span>` : ''}${x.part && goal.sectionIds.length > 1 ? ` <span class="hint" style="display:inline;margin:0">· ${esc(x.part.split(' › ').pop())}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
     ${c?.status === 'build-failed' ? `<div class="pipe-test bad"><b>The build failed.</b> ${esc(build?.error || c.buildError || '')} <div class="row" style="gap:6px;margin-top:6px"><button class="primary small" data-act="pipe-fixbuild" data-goal="${goal.id}">Have an agent fix it</button><button class="ghost small" data-act="pipe-retrybuild" data-goal="${goal.id}">Try the build again</button><button class="ghost small" data-act="tab" data-tab="builds">See the log</button></div></div>` : ''}
     ${c?.status === 'testing' ? `<div class="pipe-test">
+      ${media.length ? `<b>Look and listen</b> <span class="hint" style="display:inline;margin:0">what cycle ${c.n} published</span><div class="pipe-media">${media.map((a) => pipeMedia(a)).join('')}</div>` : ''}
       <b>Play cycle ${c.n}'s build</b>${build?.playable ? playButtons(build) : '<p class="hint" style="margin:4px 0">This build has nothing to play. Set a build command on the Builds tab (it can suggest one).</p>'}
       ${c.testPlan?.length ? `<ol class="pipe-plan">${c.testPlan.map((s) => `<li>${pipeStep(s, build)}</li>`).join('')}</ol>` : ''}
-      ${gyms.length ? `<div class="hint" style="margin:4px 0">Gyms: ${gyms.map((x) => (x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : `${esc(x.name)} (${esc(x.open || '')})`)).join(' · ')}</div>` : ''}
+      ${gyms.length ? `<div class="hint" style="margin:4px 0">Other gyms: ${gyms.map((x) => (x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : `${esc(x.name)} (${esc(x.open || '')})`)).join(' · ')}</div>` : ''}
       ${c.judge ? `<p class="hint" style="margin:6px 0"><b>Hit means:</b> ${esc(c.judge)}</p>` : ''}
       <form class="pipe-verdict" data-goal="${goal.id}"><textarea name="notes" rows="3" placeholder="What you saw: what works, what to change…"></textarea>
         <div class="row" style="gap:6px;margin-top:6px"><button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
@@ -5137,21 +5156,34 @@ function pipeStep(s, build) {
   });
 }
 
-function pipeGoalModal(track, fromSugg) {
+function pipeGoalModal(track, fromSugg, prefill = null) {
   const g = game();
-  const d = PIPE.data[g.id];
-  const t = d.tracks.find((x) => x.id === track);
-  const s = fromSugg && t.suggestion?.status === 'ready' ? t.suggestion : { title: '', text: '', loq: 0, sectionIds: [] };
+  const TL = { gameplay: 'Gameplay', art: 'Art', audio: 'Audio', tech: 'Tech' };
+  const t = PIPE.data[g.id]?.tracks.find((x) => x.id === track) || { label: TL[track] || track, suggestion: null };
+  const s = prefill || (fromSugg && t.suggestion?.status === 'ready' ? t.suggestion : { title: '', text: '', loq: 0, sectionIds: [] });
   const secs = S.st.roadmaps?.[g.id]?.features || [];
+  const on = (id) => (s.sectionIds || []).includes(id);
+  const box = (x, sub) => `<label class="check${sub ? ' goal-sub' : ''}"><input type="checkbox" name="sec_${x.id}"${on(x.id) ? ' checked' : ''}><span>${esc(x.name)}</span></label>`;
   modal({
     title: `${t.label} goal`, wide: true,
     body: `<p class="hint">One goal, reached in a few short cycles. Each cycle ends in a build you play and judge.</p>
+      ${prefill ? `<label class="field"><span>Track</span><select name="track">${Object.entries(TL).map(([id, l]) => `<option value="${id}"${id === track ? ' selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       <label class="field"><span>Goal</span><input name="title" value="${esc(s.title)}" placeholder="e.g. Level 1 underground: survival at greybox"></label>
       <label class="field"><span>What done looks like (checkable by playing)</span><textarea name="text" rows="4" placeholder="e.g. I can walk the Cabbagetown tunnel start to finish, my thirst, hunger and fear change as I play, and I can find water and food to recover.">${esc(s.text)}</textarea></label>
       <label class="field"><span>Level of quality</span><select name="loq">${PIPE_LOQ.map((l, i) => `<option value="${i}"${i === (s.loq || 0) ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-      ${secs.length ? `<div class="field"><span class="field-label">GDD sections it covers (optional)</span><div class="subj-refs">${secs.map((f) => `<label class="check"><input type="checkbox" name="sec_${f.id}"${(s.sectionIds || []).includes(f.id) ? ' checked' : ''}><span>${esc(f.name)}</span></label>`).join('')}</div></div>` : ''}`,
-    actions: [{ label: 'Cancel' }, { label: 'Start this goal', kind: 'primary', onClick: async (root) => { const v = formData(root); await api('POST', `/api/games/${g.id}/pipeline/goals`, { track, title: v.title, text: v.text, loq: Number(v.loq), sectionIds: Object.keys(v).filter((k) => k.startsWith('sec_') && v[k]).map((k) => k.slice(4)) }); toast('Goal set. Planning cycle 1…'); } }],
+      ${secs.length ? `<div class="field"><span class="field-label">The parts of the GDD it covers (pick the narrowest)</span><div class="goal-tree">${secs.map((f) => box(f, false) + (f.subs || []).map((x) => box(x, true)).join('')).join('')}</div></div>` : ''}`,
+    actions: [{ label: 'Cancel' }, { label: 'Start this goal', kind: 'primary', onClick: async (root) => { const v = formData(root); await api('POST', `/api/games/${g.id}/pipeline/goals`, { track: v.track || track, title: v.title, text: v.text, loq: Number(v.loq), sectionIds: Object.keys(v).filter((k) => k.startsWith('sec_') && v[k]).map((k) => k.slice(4)) }); toast('Goal set. Planning cycle 1…'); if (S.tab !== 'pipeline') openTab('pipeline'); } }],
   });
+}
+
+// Something a cycle published (images, sounds, documents), on the Pipeline card.
+function pipeMedia(a) {
+  const url = artUrl(a);
+  const cap = `<div class="pm-cap" title="${esc(a.description || '')}">${esc(a.title)}</div>`;
+  if (a.kind === 'image') return `<a class="pm" href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="" loading="lazy">${cap}</a>`;
+  if (a.kind === 'video') return `<div class="pm"><video src="${esc(url)}" controls preload="metadata"></video>${cap}</div>`;
+  if (a.kind === 'audio') return `<div class="pm pm-audio"><audio src="${esc(url)}" controls preload="none"></audio>${cap}</div>`;
+  return `<a class="pm pm-doc" href="${esc(url)}" target="_blank" rel="noopener">📄 ${cap}</a>`;
 }
 
 document.addEventListener('submit', async (e) => {
@@ -5174,7 +5206,155 @@ document.addEventListener('change', async (e) => {
 });
 
 
+// ---------------------------------------------------------------------------
+// GDD tree: sections and their subsections (src/gddtree.mjs). A note on any part becomes a GDD draft.
+
+const TREE = { sel: {}, open: {}, sig: {} };
+const onView = (v) => S.tab === 'gdd' && (S.gddView || 'tree') === v;
+const GDD_VIEWS = [['tree', 'Tree'], ['doc', 'Document'], ['sections', 'Gates'], ['roadmap', 'Roadmap'], ['loops', 'Gameplay Loop']];
+const AREA_TRACK = { gameplay: 'gameplay', design: 'gameplay', level: 'gameplay', ui: 'gameplay', art: 'art', audio: 'audio', backend: 'tech', tech: 'tech' };
+const LOQ_SHORT = ['L0', 'L1', 'L2', 'L3'];
+
+function treeNode(g, id) {
+  for (const f of S.st.roadmaps?.[g.id]?.features || []) {
+    if (f.id === id) return { section: f, sub: null };
+    const s = (f.subs || []).find((x) => x.id === id);
+    if (s) return { section: f, sub: s };
+  }
+  return null;
+}
+const treeName = (g, id) => { const n = treeNode(g, id); return !n ? id : n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name; };
+const lvPill = (lv, est) => `<span class="pill lv${lv < 0 ? ' none' : ''}"${est ? ' title="Estimated from the code; a goal hit or you set it for real"' : ''}>${lv < 0 ? '—' : LOQ_SHORT[lv]}${est && lv >= 0 ? '?' : ''}</span>`;
+
+// A gym that is a page inside the build opens from any web build.
+function gymPageOf(gym) {
+  if (gym.page) return gym.page;
+  const m = String(gym.open || '').match(/(?:^|\s|`)\/?((?:[\w.-]+\/)*[\w.-]+\.html?(?:\?[^\s`]*)?|\?gym=[^\s`]+)/);
+  return m && !/^https?:/i.test(m[1]) ? m[1] : null;
+}
+function buildGyms(b) {
+  if (!b?.playable?.web) return '';
+  const g = S.st.games.find((x) => x.id === b.gameId);
+  const gyms = (g?.gyms || []).filter((x) => x.status === 'ready' && gymPageOf(x));
+  return gyms.length ? `<div class="hint build-gyms" style="margin:4px 0 0">Gyms in this build: ${gyms.map((x) => `<a href="${esc(b.playable.url + gymPageOf(x))}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join(' · ')}</div>` : '';
+}
+
+function renderTree(fresh = false) {
+  const el = $('#gddtree');
+  if (!el) return;
+  if (!fresh && el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  const g = game();
+  const r = S.st.roadmaps?.[g.id];
+  const feats = r?.features || [];
+  const tasks = tasksOf(g.id);
+  const drafts = g.gdd?.drafts || [];
+  const goals = Object.values(g.pipeline?.tracks || {}).map((t) => t.goal).filter((x) => x?.status === 'active');
+  let sel = TREE.sel[g.id];
+  if (!treeNode(g, sel)) sel = TREE.sel[g.id] = feats[0]?.id;
+  const view = JSON.stringify([feats, sel, [...(TREE.open[g.id] || [])], drafts.map((d) => [d.id, d.status, d.edits?.length]), tasks.filter((t) => t.featureId || t.subId).map((t) => [t.id, t.status, t.subId]), goals.map((x) => [x.id, x.sectionIds]), g.gyms]);
+  if (!fresh && el.dataset.view === view) return;
+  el.dataset.view = view;
+  if (!feats.length) {
+    el.innerHTML = `<div class="card"><p style="margin:0 0 8px">The GDD isn't broken into sections yet. Ballast reads it and splits it into sections, then each section into the parts you judge one at a time.</p><button class="primary small" data-act="tab" data-tab="roadmap">Break the GDD into sections</button></div>`;
+    return;
+  }
+  const open = (TREE.open[g.id] ||= new Set());
+  const selNode = treeNode(g, sel);
+  if (selNode) open.add(selNode.section.id);
+  const missing = feats.filter((f) => !f.subs?.length).length;
+  const busy = feats.filter((f) => ['thinking', 'queued'].includes(f.subsStatus?.status)).length;
+  const nav = feats.map((f) => {
+    const st = f.subsStatus?.status;
+    const isOpen = open.has(f.id);
+    return `<div class="tn-sec${sel === f.id ? ' sel' : ''}" data-tree-sel="${f.id}">
+        <span class="tn-tog" data-tree-tog="${f.id}">${f.subs?.length ? (isOpen ? '▾' : '▸') : '·'}</span>
+        <span class="grow">${esc(f.name)}</span>${st === 'thinking' || st === 'queued' ? '<span class="hint" style="margin:0">…</span>' : ''}${lvPill(f.level)}</div>
+      ${isOpen ? (f.subs || []).map((s) => `<div class="tn-sub${sel === s.id ? ' sel' : ''}" data-tree-sel="${s.id}"><span class="grow">${esc(s.name)}</span>${lvPill(s.base ?? -1, s.estimated)}</div>`).join('') : ''}`;
+  }).join('');
+  el.innerHTML = `
+    <div class="row pf-top"><h2 class="grow" style="margin:0">GDD tree</h2>
+      ${busy ? `<span class="hint" style="margin:0">Breaking down ${busy} section${busy === 1 ? '' : 's'}…</span>` : missing ? `<button class="ghost small" data-act="tree-break-all">Break ${missing === feats.length ? 'every section' : `the other ${missing}`} into subsections</button>` : ''}</div>
+    <p class="hint">Every part of the design, down to what you judge one at a time. A note on any part becomes exact GDD edits you approve; goals on the Pipeline point at these parts, and a hit raises their level. A level with ? is Ballast's estimate from the code.</p>
+    <div class="tree-wrap"><div class="tree-nav">${nav}</div><div class="tree-node">${selNode ? treeDetail(g, selNode, tasks, drafts, goals) : ''}</div></div>`;
+}
+
+function treeDetail(g, n, tasks, drafts, goals) {
+  const x = n.sub || n.section;
+  const id = x.id;
+  const lv = n.sub ? x.base ?? -1 : x.level;
+  const mine = tasks.filter((t) => (n.sub ? t.subId === id : t.featureId === id));
+  const openT = mine.filter((t) => t.status !== 'done');
+  const inGoals = goals.filter((gl) => gl.sectionIds.includes(id) || (!n.sub && gl.sectionIds.some((s) => (x.subs || []).some((y) => y.id === s))));
+  const gym = (g.gyms || []).find((y) => (n.sub ? y.subId === id : y.sectionId === id && !y.subId));
+  const notes = (x.notes || []).slice(0, 8);
+  const track = AREA_TRACK[n.section.area] || 'gameplay';
+  const st = n.section.subsStatus;
+  const latest = [...S.st.builds].reverse().find((b) => b.gameId === g.id && b.playable?.web);
+  return `
+    <div class="hint" style="margin:0">${n.sub ? `<span class="link" data-tree-sel="${n.section.id}">${esc(n.section.name)}</span> ›` : esc(n.section.area || '')}</div>
+    <div class="row" style="gap:8px;align-items:baseline"><h3 class="grow" style="margin:2px 0 4px">${esc(x.name)}</h3>${lvPill(lv, n.sub && x.estimated)}
+      ${n.sub ? `<select class="mini" data-tree-level="${id}" data-section="${n.section.id}" title="Set its level yourself">${[-1, 0, 1, 2, 3].map((l) => `<option value="${l}"${l === lv ? ' selected' : ''}>${l < 0 ? 'Not started' : PIPE_LOQ[l]}</option>`).join('')}</select>` : `<span class="hint" style="margin:0">gate ${n.section.gate == null || n.section.gate < 0 ? 'hold' : LOQ_SHORT[n.section.gate]}</span>`}</div>
+    ${x.summary ? `<p style="margin:0 0 4px">${esc(x.summary)}</p>` : ''}
+    ${x.gdd ? `<div class="hint" style="margin:0 0 8px">GDD: ${esc(x.gdd)}</div>` : ''}
+    ${x.levels?.length ? `<div class="tree-levels">${x.levels.map((l, i) => `<div class="${i <= lv ? 'met' : i === lv + 1 ? 'next' : ''}"><b>${PIPE_LOQ[i]}</b> ${esc(l.done || '')}</div>`).join('')}</div>` : ''}
+    <div class="row tree-acts" style="gap:6px;flex-wrap:wrap;margin:10px 0">
+      ${inGoals.length ? inGoals.map((gl) => `<span class="pill active" data-act="tab" data-tab="pipeline" style="cursor:pointer">In goal: ${esc(gl.title)}</span>`).join('') : `<button class="primary small" data-act="tree-goal" data-id="${id}" data-track="${track}">Make this a goal</button>`}
+      ${gym ? (gym.status === 'ready' ? (gymPageOf(gym) && latest ? `<a class="btn ghost small" href="${esc(latest.playable.url + gymPageOf(gym))}" target="_blank" rel="noopener">Open the gym</a>` : `<span class="hint" style="margin:0">Gym: ${esc(gym.open || '')}</span>`) : `<span class="hint" style="margin:0">Gym: ${esc(gym.status)}${gym.taskNum ? ` (#${gym.taskNum})` : ''}</span>`)
+        : `<button class="ghost small" data-act="gym-ask" data-section="${id}">Ask for a gym</button>`}
+      ${!n.sub ? `<button class="ghost small" data-act="tree-break" data-id="${id}"${['thinking', 'queued'].includes(st?.status) ? ' disabled' : ''}>${st?.status === 'thinking' || st?.status === 'queued' ? 'Breaking it down…' : x.subs?.length ? 'Break it down again' : 'Break into subsections'}</button>` : `<button class="ghost small" data-act="tree-move" data-id="${id}" data-section="${n.section.id}" data-dir="-1" title="Move up">↑</button><button class="ghost small" data-act="tree-move" data-id="${id}" data-section="${n.section.id}" data-dir="1" title="Move down">↓</button><button class="ghost small" data-act="tree-remove" data-id="${id}" data-section="${n.section.id}">Remove</button>`}
+    </div>
+    ${st?.status === 'error' && !n.sub ? `<p style="color:var(--red);margin:0 0 8px">${esc(st.error || '')}</p>` : ''}
+    ${!n.sub ? `<div class="tree-subs">${(x.subs || []).map((s) => `<div class="tree-subrow" data-tree-sel="${s.id}">${lvPill(s.base ?? -1, s.estimated)} <b>${esc(s.name)}</b> <span class="hint" style="display:inline;margin:0">${esc(gddClip(s.summary, 140))}</span></div>`).join('')}
+      <form class="row tree-add" data-tree-add="${id}" style="gap:6px;margin-top:6px"><input name="name" placeholder="Add a subsection, e.g. Dehydration" autocomplete="off"><button class="ghost small">Add</button></form></div>` : ''}
+    <form class="card tree-note" data-tree-note="${id}" style="margin-top:12px">
+      <b>Note on ${esc(x.name)}</b>
+      <textarea name="text" rows="3" placeholder="What should change in the design of ${esc(x.name.toLowerCase())}, e.g. Hunger should never kill you on Level 1, only slow you down."></textarea>
+      <div class="row" style="margin-top:6px"><span class="hint grow" style="margin:0">Claude turns it into exact GDD edits and asks about anything it can't decide. You accept them below.</span><button class="primary small">Send note</button></div>
+    </form>
+    ${notes.map((nt) => { const d = drafts.find((y) => y.id === nt.draftId); return d && ['thinking', 'review', 'error'].includes(d.status) ? gddDraftCard(d) : `<div class="tree-noteline"><span class="hint" style="margin:0">${esc(ago(nt.at))}</span> ${esc(gddClip(nt.text, 200))} ${d ? `<span class="pill${d.status === 'accepted' ? ' success' : ''}">${d.status === 'accepted' ? `GDD v${d.version}` : esc(d.status)}</span>` : ''}</div>`; }).join('')}
+    <div class="tree-tickets"><b>Tickets</b> <span class="hint" style="display:inline;margin:0">${openT.length} open · ${mine.length - openT.length} done</span>
+      ${openT.length ? `<ul class="pipe-tickets">${openT.slice(0, 10).map((t) => `<li class="${t.status}"><span class="link" data-act="thread-open" data-id="${t.id}">#${t.num}</span> ${esc(t.title)}</li>`).join('')}</ul>` : ''}</div>`;
+}
+
+document.addEventListener('click', (e) => {
+  const tog = e.target.closest('[data-tree-tog]');
+  const sel = e.target.closest('[data-tree-sel]');
+  if (!tog && !sel) return;
+  if (e.target.closest('[data-act], a, button, input, select')) return;
+  const gid = S.gameId;
+  const open = (TREE.open[gid] ||= new Set());
+  if (tog) { const id = tog.dataset.treeTog; if (open.has(id)) open.delete(id); else open.add(id); if (TREE.sel[gid] !== id) { renderTree(true); return; } }
+  if (sel && !tog) TREE.sel[gid] = sel.dataset.treeSel;
+  renderTree(true);
+});
+document.addEventListener('submit', async (e) => {
+  const note = e.target.closest('[data-tree-note]');
+  const add = e.target.closest('[data-tree-add]');
+  if (!note && !add) return;
+  e.preventDefault();
+  try {
+    if (note) {
+      const text = note.text.value.trim();
+      if (!text) return;
+      note.text.value = '';
+      await api('POST', `/api/games/${S.gameId}/gddtree/notes`, { id: note.dataset.treeNote, text });
+      toast('Drafting the GDD edits (a few minutes). They show up here to accept.');
+    } else {
+      const name = add.name.value.trim();
+      if (!name) return;
+      await api('PATCH', `/api/games/${S.gameId}/gddtree`, { sectionId: add.dataset.treeAdd, add: { name } });
+    }
+  } catch (err) { fail(err); }
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target.closest('[data-tree-level]');
+  if (!t) return;
+  try { await api('PATCH', `/api/games/${S.gameId}/gddtree`, { sectionId: t.dataset.section, subId: t.dataset.treeLevel, base: Number(t.value) }); } catch (err) { fail(err); }
+});
+
+
 function openTab(tab) {
+  if (['sections', 'roadmap', 'loops', 'tree', 'doc'].includes(tab)) { S.gddView = tab; store('gddView', tab); tab = 'gdd'; }
   S.tab = tab;
   store('tab', tab);
   renderLive();
@@ -5389,6 +5569,13 @@ const ACTIONS = {
   'brief-dismiss': async () => { await api('PATCH', `/api/games/${S.gameId}`, { dismissBriefSuggestion: true }); S.shellKey = ''; renderLive(); },
   'tab': (d) => openTab(d.tab),
   'tabs-more': () => { S.moreTabs = !S.moreTabs; renderTabs(); },
+  'pipe-stage': async (d) => { await api('PATCH', `/api/games/${S.gameId}/pipeline/tracks/${d.track}`, { stage: d.stage }); loadPipe(); },
+  'tree-open': (d) => { TREE.sel[S.gameId] = d.id; openTab('tree'); },
+  'tree-break-all': async () => { await api('POST', `/api/games/${S.gameId}/gddtree/break`, {}); toast('Breaking every section into subsections, two at a time (a few minutes each).'); },
+  'tree-break': async (d) => { await api('POST', `/api/games/${S.gameId}/gddtree/break`, { sectionId: d.id }); toast('Reading the GDD and the code (a few minutes).'); },
+  'tree-goal': (d) => { const n = treeNode(game(), d.id); pipeGoalModal(d.track, false, { title: n.sub ? `${n.section.name}: ${n.sub.name}` : n.section.name, text: '', loq: Math.min(3, Math.max(0, ((n.sub ? n.sub.base : n.section.level) ?? -1) + 1)), sectionIds: [d.id] }); },
+  'tree-move': (d) => api('PATCH', `/api/games/${S.gameId}/gddtree`, { sectionId: d.section, subId: d.id, move: Number(d.dir) }),
+  'tree-remove': (d) => confirmModal('Remove this subsection?', 'Its tickets stay on the board under the section. Its notes and level go with it.', 'Remove', () => api('PATCH', `/api/games/${S.gameId}/gddtree`, { sectionId: d.section, subId: d.id, remove: true })),
   'pipe-suggest': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/tracks/${d.track}/suggest`); loadPipe(); },
   'pipe-goal': (d) => pipeGoalModal(d.track, !!d.fromSugg),
   'pipe-accept': async (d) => {

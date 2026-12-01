@@ -26,6 +26,7 @@ const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return
 const dirOf = (game) => path.join(HOME, 'gdd', game.id);
 const fileOf = (game, v) => path.join(dirOf(game), `v${v}.md`);
 const busy = new Set();
+export const acceptHooks = []; // (game, draft) after a draft is accepted (gddtree refreshes its section)
 const DOCS = 'mcp__claude_ai_Claude_Docs__';
 
 const state = (game) => (game.gdd ||= { versions: [], drafts: [] });
@@ -222,6 +223,7 @@ export function accept(gameId, draftId) {
   d.writeBack = { kind: src.kind, status: 'running' };
   post(game, `GDD v${v}: ${d.summary}${missed.length ? ` (${missed.length} edit${missed.length > 1 ? 's' : ''} didn't match the text and were left out)` : ''} Writing it back to ${src.kind === 'docs' ? 'the Claude Docs doc' : src.kind === 'repo' ? 'the repo' : src.kind === 'artifact' ? 'nowhere (the claude.ai page is read only)' : 'the repo as gdd/GDD.md'}, then updating the board.`);
   save(); changed();
+  for (const h of acceptHooks) { try { h(game, d); } catch (err) { console.error('[gdd] accept hook:', err.message); } }
   work(game, d, async () => {
     await writeBack(game, d, done, src, v);
     gddreview.start(game.id).catch(() => {});

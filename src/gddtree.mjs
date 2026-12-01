@@ -1,0 +1,225 @@
+// The GDD as a tree: sections (the roadmap breakdown's features) split into subsections, the parts
+// the director judges one at a time (Survival → Dehydration, Hunger, Fear).
+// - Breakdown: Claude reads the GDD and the code and splits a section into subsections, each with
+//   what it is, what L0-L3 mean for it, and where it stands in the game now. Breaking down again
+//   keeps the subsections it still recognises (their ids, levels and notes).
+// - Notes: a note on a section or subsection becomes a GDD draft (gddedit.mjs): exact edits the
+//   director accepts or revises. Accepting one refreshes that section's subsections from the new text.
+// - Levels: a subsection's level is set when a pipeline goal covering it is hit (or by the director).
+//   Goals, cycles and tickets can point at subsections (t.subId, beside t.featureId).
+import { db, save, uid } from './store.mjs';
+import { changed } from './bus.mjs';
+import * as claude from './claude.mjs';
+import * as orch from './orchestrator.mjs';
+import * as pace from './pace.mjs';
+import * as roadmap from './roadmap.mjs';
+import * as gdd from './gddreview.mjs';
+import * as gddedit from './gddedit.mjs';
+import * as jungledocs from './jungledocs.mjs';
+import { recordUsage } from './usage.mjs';
+
+const LEVELS = ['L0 Greybox', 'L1 Functional', 'L2 Polished', 'L3 Ship'];
+const must = (v, msg, status = 400) => { if (!v) throw Object.assign(new Error(msg), { status }); return v; };
+const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
+const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+const busy = new Set();
+const queue = [];
+let running = 0;
+
+function account() {
+  return db.accounts.filter((a) => a.loggedIn && !(a.limitedUntil > Date.now()) && !a.authBroken && orch.utilization(a) * 100 < (db.settings.limitGuardPct || 95)).sort(pace.compareAccounts)[0] || null;
+}
+const sections = (game) => game?.roadmap?.features || [];
+
+// Any node by id: a section, or a subsection with its section.
+export function nodeOf(game, id) {
+  for (const f of sections(game)) {
+    if (f.id === id) return { section: f, sub: null };
+    const s = (f.subs || []).find((x) => x.id === id);
+    if (s) return { section: f, sub: s };
+  }
+  return null;
+}
+export const isNode = (game, id) => !!nodeOf(game, id);
+export const nameOf = (game, id) => { const n = nodeOf(game, id); return !n ? id : n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name; };
+
+// What the pipeline's planning and suggesting read about a node at a level.
+export function describe(game, id, loq = null) {
+  const n = nodeOf(game, id);
+  if (!n) return '';
+  const x = n.sub || n.section;
+  const lv = loq == null ? '' : ` At ${LEVELS[loq]}: ${x.levels?.[loq]?.done || ''}`;
+  return `${n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name} (id ${x.id}): ${x.summary || ''}${lv}`;
+}
+
+// Ids and names for prompts: every section, with its subsections.
+export function outline(game) {
+  return sections(game).map((f) => `- ${f.id} ${f.name} (now L${roadmap.levelOf(game, f)})${(f.subs || []).map((s) => `\n  - ${s.id} ${s.name} (now ${s.base == null || s.base < 0 ? 'not started' : `L${s.base}`})`).join('')}`).join('\n');
+}
+
+// A pipeline goal covering these nodes was hit at loq.
+export function markHit(game, ids, loq) {
+  for (const id of ids) {
+    const n = nodeOf(game, id);
+    if (n?.sub && (n.sub.base ?? -1) < loq) Object.assign(n.sub, { base: loq, estimated: false, hitAt: Date.now() });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Breakdown
+
+const SUBS_SCHEMA = {
+  type: 'object', required: ['subs'],
+  properties: {
+    subs: {
+      type: 'array', minItems: 1, maxItems: 10,
+      items: {
+        type: 'object', required: ['name', 'summary', 'levels', 'now'],
+        properties: {
+          keep: { type: 'string', description: 'The id of an existing subsection this one continues (same part, maybe renamed). Empty for a new one.' },
+          name: { type: 'string', description: 'A few words, e.g. "Hunger" or "Dehydration".' },
+          summary: { type: 'string', description: 'What this part is in the GDD, in two or three plain sentences.' },
+          gdd: { type: 'string', description: 'Where the GDD covers it (headings or section numbers).' },
+          levels: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'string' }, description: 'What done means for this part at L0 Greybox, L1 Functional, L2 Polished and L3 Ship, each checkable by playing.' },
+          now: { type: 'integer', minimum: -1, maximum: 3, description: 'The highest level the game already meets for this part, from the code (-1: not started).' },
+        },
+      },
+    },
+  },
+};
+
+export function breakDown(gameId, { sectionId = null } = {}) {
+  const game = must(orch.getGame(gameId), 'Unknown game');
+  const list = sectionId ? [must(sections(game).find((f) => f.id === sectionId), 'Unknown section')] : sections(game);
+  must(list.length, 'Break the GDD into sections first (the Sections view).');
+  for (const f of list) {
+    const key = `${game.id}:${f.id}`;
+    if (busy.has(key) || queue.some((q) => q.key === key)) continue;
+    f.subsStatus = { status: 'queued', at: Date.now() };
+    queue.push({ key, gameId: game.id, sectionId: f.id });
+  }
+  save(); changed();
+  pump();
+  return publicTree(game);
+}
+
+function pump() {
+  while (running < 2 && queue.length) {
+    const job = queue.shift();
+    const game = orch.getGame(job.gameId);
+    const f = game && sections(game).find((x) => x.id === job.sectionId);
+    if (!f) continue;
+    running++;
+    busy.add(job.key);
+    f.subsStatus = { status: 'thinking', at: Date.now() };
+    changed();
+    runBreakdown(game, f)
+      .then(() => { f.subsStatus = { status: 'done', at: Date.now() }; })
+      .catch((err) => { f.subsStatus = { status: 'error', error: clip(err.message, 300), at: Date.now() }; })
+      .finally(() => { running--; busy.delete(job.key); save(); changed(); pump(); });
+  }
+}
+
+async function runBreakdown(game, f) {
+  const acct = must(account(), 'No logged-in account has usage free right now.');
+  const { files } = await gdd.pullLatest(game).catch(() => ({ files: [] }));
+  const old = f.subs || [];
+  const { result } = await claude.runQuick({
+    account: acct,
+    cwd: game.repoPath,
+    args: ['--model', db.settings.gddModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', gdd.gddDirOf(game), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(SUBS_SCHEMA)],
+    prompt: `${game.subdir ? `This game's own folder is ${game.subdir}/.\n\n` : ''}Split one section of the game design document (GDD) of "${game.name}" into its subsections: the separate parts a director would build, play and judge one at a time. For example a Survival section splits into Dehydration, Hunger and Fear; a level splits into its route, its encounters and its set pieces; an art look splits into palette, lighting, materials and characters. Two to eight parts, each one a thing a player meets, in the order the game needs them. Don't split finer than the director would judge.
+
+The section: "${f.name}" (${f.area || 'gameplay'}). ${f.summary || ''}${f.gdd ? ` GDD: ${f.gdd}` : ''}
+What the levels mean for the whole section: ${(f.levels || []).map((l, i) => `${LEVELS[i]}: ${l.done}`).join(' | ')}
+
+The GDD: ${files.join(', ') || '(none found)'}. Read what it says about this section. Read the code to judge where each part stands now (the highest level the game already meets).
+${old.length ? `\nSubsections it has now (keep one by putting its id in keep when the part is still there, even if renamed; drop parts the GDD no longer has):\n${old.map((s) => `- ${s.id} ${s.name}: ${clip(s.summary, 200)}`).join('\n')}\n` : ''}${jungledocs.forRun(game).text}`,
+  });
+  if (result) recordUsage({ account: acct, gameId: game.id, kind: 'gdd-tree', result });
+  const out = must(result?.structured_output, clip(result?.result, 300) || 'No breakdown came back.');
+  const subs = [];
+  for (const x of out.subs || []) {
+    const prev = x.keep && old.find((s) => s.id === x.keep);
+    const now = Math.max(-1, Math.min(3, Number(x.now ?? -1)));
+    const s = prev || { id: uid('sub'), notes: [], createdAt: Date.now() };
+    Object.assign(s, {
+      key: slug(x.name), name: clip(x.name, 80), summary: clip(x.summary, 800), gdd: clip(x.gdd, 200),
+      levels: (x.levels || []).slice(0, 4).map((d) => ({ done: clip(d, 500) })),
+    });
+    // The director's hits stand; estimates follow the code.
+    if (!prev || prev.estimated !== false) Object.assign(s, { base: now, estimated: true });
+    subs.push(s);
+  }
+  must(subs.length, 'The breakdown came back empty.');
+  // Tickets and goals that pointed at a dropped subsection fall back to the section.
+  const dropped = old.filter((s) => !subs.includes(s)).map((s) => s.id);
+  if (dropped.length) for (const t of db.tasks) if (t.gameId === game.id && dropped.includes(t.subId)) delete t.subId;
+  f.subs = subs;
+  f.subsAt = Date.now();
+}
+
+// ---------------------------------------------------------------------------
+// Editing by hand, and notes that edit the GDD
+
+export function update(gameId, body = {}) {
+  const game = must(orch.getGame(gameId), 'Unknown game');
+  const f = must(sections(game).find((x) => x.id === body.sectionId), 'Unknown section');
+  f.subs ||= [];
+  if (body.add) {
+    const name = must(String(body.add.name || '').trim(), 'Name the subsection.').slice(0, 80);
+    f.subs.push({ id: uid('sub'), key: slug(name), name, summary: String(body.add.summary || '').trim().slice(0, 800), gdd: '', levels: [], base: -1, estimated: false, notes: [], createdAt: Date.now() });
+  }
+  const s = body.subId && must(f.subs.find((x) => x.id === body.subId), 'Unknown subsection');
+  if (s && body.name) s.name = String(body.name).trim().slice(0, 80) || s.name;
+  if (s && body.base != null) Object.assign(s, { base: Math.max(-1, Math.min(3, Number(body.base))), estimated: false });
+  if (s && body.remove) {
+    f.subs = f.subs.filter((x) => x !== s);
+    for (const t of db.tasks) if (t.gameId === game.id && t.subId === s.id) delete t.subId;
+  }
+  if (s && body.move) { const i = f.subs.indexOf(s); const j = i + (body.move < 0 ? -1 : 1); if (j >= 0 && j < f.subs.length) [f.subs[i], f.subs[j]] = [f.subs[j], f.subs[i]]; }
+  save(); changed();
+  return publicTree(game);
+}
+
+export function note(gameId, { id, text } = {}) {
+  const game = must(orch.getGame(gameId), 'Unknown game');
+  const n = must(nodeOf(game, id), 'Unknown section');
+  text = must(String(text || '').trim(), 'Write the note first.').slice(0, 6000);
+  const where = n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name;
+  const d = gddedit.draft(game.id, {
+    feedback: `${text}\n\n(This note is about "${where}"; the GDD covers it at ${(n.sub || n.section).gdd || 'a place to find'}. Keep the edits to this part of the design, plus anything elsewhere that would contradict it.)`,
+    from: where,
+  });
+  const x = n.sub || n.section;
+  (x.notes ||= []).unshift({ id: uid('nt'), text, at: Date.now(), draftId: d.id });
+  x.notes = x.notes.slice(0, 30);
+  save(); changed();
+  return { draftId: d.id };
+}
+
+// An accepted draft from a note: that section's subsections are re-read from the new GDD.
+gddedit.acceptHooks.push((game, d) => {
+  for (const f of sections(game)) {
+    const hit = [f, ...(f.subs || [])].some((x) => (x.notes || []).some((nt) => nt.draftId === d.id));
+    if (hit && f.subs?.length) breakDown(game.id, { sectionId: f.id });
+  }
+});
+
+// ---------------------------------------------------------------------------
+
+export function publicTree(game) {
+  const tasks = db.tasks.filter((t) => t.gameId === game.id);
+  const count = (pred) => { const ts = tasks.filter(pred); return { open: ts.filter((t) => t.status !== 'done').length, done: ts.filter((t) => t.status === 'done').length }; };
+  return {
+    sections: sections(game).map((f) => ({
+      id: f.id, name: f.name, area: f.area, core: f.core, summary: f.summary, gdd: f.gdd, gate: f.gate, levels: f.levels, level: roadmap.levelOf(game, f),
+      subsStatus: f.subsStatus || null, subsAt: f.subsAt || null, notes: f.notes || [], tickets: count((t) => t.featureId === f.id && !t.subId),
+      subs: (f.subs || []).map((s) => ({ ...s, tickets: count((t) => t.subId === s.id) })),
+    })),
+  };
+}
+
+export function init() {
+  for (const g of db.games) for (const f of sections(g)) if (['thinking', 'queued'].includes(f.subsStatus?.status)) f.subsStatus = { status: 'error', error: 'Ballast restarted while breaking it down. Try again.' };
+}

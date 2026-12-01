@@ -44,6 +44,7 @@ import * as focus from './focus.mjs';
 import * as workbench from './workbench.mjs';
 import * as gddedit from './gddedit.mjs';
 import * as devpipe from './pipeline.mjs';
+import * as gddtree from './gddtree.mjs';
 import * as daily from './daily.mjs';
 import * as jungledocs from './jungledocs.mjs';
 import * as video from './video.mjs';
@@ -301,6 +302,10 @@ route('PATCH', '/api/games/:id/roadmap', (p, body) => roadmap.update(p.id, body)
 route('POST', '/api/games/:id/roadmap/audit', (p, body) => levelaudit.start(p.id, body));
 route('GET', '/api/games/:id/build-suggest', (p) => ({ suggestion: suggestBuild(p.id) }));
 route('PATCH', '/api/games/:id/focus', (p, body) => focus.update(p.id, body));
+route('GET', '/api/games/:id/gddtree', (p) => gddtree.publicTree(must(orch.getGame(p.id), 'Unknown game')));
+route('POST', '/api/games/:id/gddtree/break', (p, body) => gddtree.breakDown(p.id, body || {}));
+route('PATCH', '/api/games/:id/gddtree', (p, body) => gddtree.update(p.id, body || {}));
+route('POST', '/api/games/:id/gddtree/notes', (p, body) => gddtree.note(p.id, body || {}));
 route('GET', '/api/games/:id/pipeline', (p) => devpipe.publicPipeline(must(orch.getGame(p.id), 'Unknown game')));
 route('PATCH', '/api/games/:id/pipeline', (p, body) => (body?.on !== undefined ? devpipe.setOn(p.id, body.on) : devpipe.publicPipeline(must(orch.getGame(p.id), 'Unknown game'))));
 route('POST', '/api/games/:id/pipeline/goals', (p, body) => devpipe.setGoal(p.id, body || {}));
@@ -567,6 +572,7 @@ server.listen(PORT, HOST, async () => {
   workbench.init();
   gddedit.init();
   devpipe.init();
+  gddtree.init();
   daily.init();
   jungledocs.init();
   remote.repairSplitQuestions();
