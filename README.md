@@ -560,8 +560,11 @@ The tab bar keeps Pipeline, GDD, Builds, Feed, Board and Settings in front; **Mo
 The GDD tab opens on **Tree**: every section of the GDD (the roadmap breakdown), each split into the parts you judge one at a time (Survival → Dehydration, Hunger, Fear). **Break into subsections** has Claude read the GDD and the code and split a section, with what L0-L3 mean for each part and an estimate of where it stands (shown with a `?` until a goal is hit or you set the level). Breaking down again keeps the parts it still recognises, with their levels and notes; you can also add, reorder, rename and remove parts by hand.
 
 - **Notes edit the GDD.** A note on any part becomes a GDD draft: exact edits plus questions where it can't decide. The draft shows right there to answer, revise or accept, and accepting saves the next GDD version, writes it back where the GDD lives, and re-reads that section's parts.
+- **Connections.** Each part lists how it connects to the rest of the game: what it *feeds* (Hunger feeds Health), what it *needs* (the right photograph needs the creature's reveal), and what it *pulls against* (the torch against the creature that flees its beam), each with why. Breaking a section down finds its parts' connections; **Find the connections** on the Web view maps the whole game in one pass. Add or remove connections by hand from any part.
+- **The web.** The **Web** view draws every part and connection as a map: colour by track, size by level, a dashed halo on parts in an active goal. An arrow means *feeds*, a dashed arrow *needs*, a dotted line *pulls against*. Click a part to light up its neighbours and open it beside the map; drag to move around, scroll to zoom, **Fit** to see it all.
+- **What the connections change.** Goal suggestions build what a part needs before the part. A note on a part asks the GDD draft to check what that part feeds and pulls against, and to edit those too where the change ripples. Cycle test plans end with a step that plays the changed system against its neighbours.
 - **Make this a goal** starts a Pipeline goal on that part, one level above where it stands. **Ask for a gym** asks for a gym for just that part.
-- The other views: **Document** (versions, drafts, the full text), **Gates** (production gates per section), **Roadmap** and **Gameplay Loop**.
+- The other views: **Web** (above), **Document** (versions, drafts, the full text), **Gates** (production gates per section), **Roadmap** and **Gameplay Loop**.
 
 ## Focus
 
@@ -636,7 +639,7 @@ builds/<game>/<id>/   build.log + output/
 | `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, accepting and writing back |
 | `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds |
 | `src/pipeline.mjs` | Pipeline tab: one goal per track, cycles of tickets, builds when a cycle is done, Hit/Iterate verdicts, suggested goals |
-| `src/gddtree.mjs` | GDD tree: subsections per section, breakdowns from the GDD and code, notes that become GDD drafts, part levels |
+| `src/gddtree.mjs` | GDD tree and web: subsections per section, connections between parts (feeds, needs, pulls against), breakdowns and maps from the GDD and code, notes that become GDD drafts, part levels |
 | `src/funnel.mjs` | keeps the other ticket makers quiet while a pipeline goal is active |
 | `src/supervise.mjs` | runs Ballast and starts it again when it stops; crash log and timestamped server logs |
 | `src/focus.mjs` | Focuses: the director's written focus, ticket matching, claim order, planning the missing tickets |

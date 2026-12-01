@@ -43,18 +43,47 @@ export function nodeOf(game, id) {
 export const isNode = (game, id) => !!nodeOf(game, id);
 export const nameOf = (game, id) => { const n = nodeOf(game, id); return !n ? id : n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name; };
 
+// ---------------------------------------------------------------------------
+// Links: how the parts connect (the web). Kept on game.roadmap.links as
+// { id, from, to, kind, why, by: 'claude' | 'director' }.
+// - feeds: from changes or drives to (Hunger feeds Health).
+// - needs: from can't work without to (the right photograph needs the creature's reveal).
+// - against: the two pull against each other, a trade-off the player feels (Torch against Dread).
+export const LINK_KINDS = { feeds: 'feeds', needs: 'needs', against: 'pulls against' };
+export const links = (game) => (game.roadmap ? (game.roadmap.links ||= []) : []);
+const linkKey = (l) => `${l.from}|${l.to}|${l.kind}`;
+function addLinks(game, list, by = 'claude') {
+  const have = new Set(links(game).map(linkKey));
+  for (const l of list) {
+    if (!LINK_KINDS[l.kind] || l.from === l.to || !isNode(game, l.from) || !isNode(game, l.to) || have.has(linkKey(l))) continue;
+    have.add(linkKey(l));
+    links(game).push({ id: uid('ln'), from: l.from, to: l.to, kind: l.kind, why: clip(l.why, 240), by });
+  }
+}
+// Everything a part connects to, both ways, in words.
+export function neighbours(game, id) {
+  const out = [];
+  for (const l of links(game)) {
+    if (l.from === id) out.push(`${LINK_KINDS[l.kind]} ${nameOf(game, l.to)}`);
+    else if (l.to === id) out.push(`${l.kind === 'feeds' ? 'is fed by' : l.kind === 'needs' ? 'is needed by' : 'pulls against'} ${nameOf(game, l.from)}`);
+  }
+  return out;
+}
+
 // What the pipeline's planning and suggesting read about a node at a level.
 export function describe(game, id, loq = null) {
   const n = nodeOf(game, id);
   if (!n) return '';
   const x = n.sub || n.section;
   const lv = loq == null ? '' : ` At ${LEVELS[loq]}: ${x.levels?.[loq]?.done || ''}`;
-  return `${n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name} (id ${x.id}): ${x.summary || ''}${lv}`;
+  const nb = neighbours(game, id);
+  return `${n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name} (id ${x.id}): ${x.summary || ''}${lv}${nb.length ? ` Connected: it ${nb.join('; ')}.` : ''}`;
 }
 
-// Ids and names for prompts: every section, with its subsections.
+// Ids and names for prompts: every section, with its subsections and what each needs.
 export function outline(game) {
-  return sections(game).map((f) => `- ${f.id} ${f.name} (now L${roadmap.levelOf(game, f)})${(f.subs || []).map((s) => `\n  - ${s.id} ${s.name} (now ${s.base == null || s.base < 0 ? 'not started' : `L${s.base}`})`).join('')}`).join('\n');
+  const needs = (id) => { const n = links(game).filter((l) => l.from === id && l.kind === 'needs').map((l) => nameOf(game, l.to)); return n.length ? `; needs ${n.join(', ')}` : ''; };
+  return sections(game).map((f) => `- ${f.id} ${f.name} (now L${roadmap.levelOf(game, f)}${needs(f.id)})${(f.subs || []).map((s) => `\n  - ${s.id} ${s.name} (now ${s.base == null || s.base < 0 ? 'not started' : `L${s.base}`}${needs(s.id)})`).join('')}`).join('\n');
 }
 
 // A pipeline goal covering these nodes was hit at loq.
@@ -82,6 +111,11 @@ const SUBS_SCHEMA = {
           gdd: { type: 'string', description: 'Where the GDD covers it (headings or section numbers).' },
           levels: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'string' }, description: 'What done means for this part at L0 Greybox, L1 Functional, L2 Polished and L3 Ship, each checkable by playing.' },
           now: { type: 'integer', minimum: -1, maximum: 3, description: 'The highest level the game already meets for this part, from the code (-1: not started).' },
+          links: {
+            type: 'array', maxItems: 8,
+            description: 'How this part connects to other parts of the game: feeds (it changes or drives the other), needs (it cannot work without the other), against (the two pull against each other, a trade-off the player feels). Only connections the GDD or the code really has.',
+            items: { type: 'object', required: ['to', 'kind', 'why'], properties: { to: { type: 'string', description: 'The id of the other part (from the list), or the name of a sibling part in this answer.' }, kind: { enum: ['feeds', 'needs', 'against'] }, why: { type: 'string', description: 'One short sentence: what passes between them, as the player feels it.' } } },
+          },
         },
       },
     },
@@ -134,6 +168,9 @@ The section: "${f.name}" (${f.area || 'gameplay'}). ${f.summary || ''}${f.gdd ? 
 What the levels mean for the whole section: ${(f.levels || []).map((l, i) => `${LEVELS[i]}: ${l.done}`).join(' | ')}
 
 The GDD: ${files.join(', ') || '(none found)'}. Read what it says about this section. Read the code to judge where each part stands now (the highest level the game already meets).
+
+For each part, also say how it connects to the rest of the game (links): what it feeds, what it needs, what it pulls against, inside this section or across the game. The other parts of the game, with ids:
+${outline(game)}
 ${old.length ? `\nSubsections it has now (keep one by putting its id in keep when the part is still there, even if renamed; drop parts the GDD no longer has):\n${old.map((s) => `- ${s.id} ${s.name}: ${clip(s.summary, 200)}`).join('\n')}\n` : ''}${jungledocs.forRun(game).text}`,
   });
   if (result) recordUsage({ account: acct, gameId: game.id, kind: 'gdd-tree', result });
@@ -152,11 +189,82 @@ ${old.length ? `\nSubsections it has now (keep one by putting its id in keep whe
     subs.push(s);
   }
   must(subs.length, 'The breakdown came back empty.');
+  // This section's parts get the links this breakdown found. The director's own links stay,
+  // unless they touched a part that was dropped.
+  const gone = new Set(old.filter((x) => !subs.includes(x)).map((x) => x.id));
+  const mine = new Set([f.id, ...subs.map((x) => x.id), ...old.map((x) => x.id)]);
+  game.roadmap.links = links(game).filter((l) => (l.by === 'director' ? !gone.has(l.from) && !gone.has(l.to) : !mine.has(l.from) && !gone.has(l.to)));
+  const byName = new Map(subs.map((x) => [x.name.toLowerCase(), x.id]));
+  const found = [];
+  (out.subs || []).forEach((x, i) => { for (const l of x.links || []) found.push({ from: subs[i]?.id, to: byName.get(String(l.to || '').toLowerCase()) || l.to, kind: l.kind, why: l.why }); });
   // Tickets and goals that pointed at a dropped subsection fall back to the section.
   const dropped = old.filter((s) => !subs.includes(s)).map((s) => s.id);
   if (dropped.length) for (const t of db.tasks) if (t.gameId === game.id && dropped.includes(t.subId)) delete t.subId;
   f.subs = subs;
   f.subsAt = Date.now();
+  addLinks(game, found.filter((l) => l.from));
+}
+
+// ---------------------------------------------------------------------------
+// The whole map: one pass over every part, for connections across sections (and for games whose
+// sections aren't split yet). Claude's earlier links are replaced; the director's stay.
+
+const MAP_SCHEMA = {
+  type: 'object', required: ['links'],
+  properties: {
+    links: {
+      type: 'array', maxItems: 160,
+      items: { type: 'object', required: ['from', 'to', 'kind', 'why'], properties: { from: { type: 'string' }, to: { type: 'string' }, kind: { enum: ['feeds', 'needs', 'against'] }, why: { type: 'string', description: 'One short sentence: what passes between them, as the player feels it.' } } },
+    },
+  },
+};
+
+export function mapLinks(gameId) {
+  const game = must(orch.getGame(gameId), 'Unknown game');
+  must(sections(game).length, 'Break the GDD into sections first.');
+  const key = `${game.id}:map`;
+  if (busy.has(key)) return publicTree(game);
+  busy.add(key);
+  game.roadmap.linksStatus = { status: 'thinking', at: Date.now() };
+  save(); changed();
+  (async () => {
+    const acct = must(account(), 'No logged-in account has usage free right now.');
+    const { files } = await gdd.pullLatest(game).catch(() => ({ files: [] }));
+    const { result } = await claude.runQuick({
+      account: acct,
+      cwd: game.repoPath,
+      args: ['--model', db.settings.gddModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', gdd.gddDirOf(game), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(MAP_SCHEMA)],
+      prompt: `${game.subdir ? `This game's own folder is ${game.subdir}/.\n\n` : ''}Map how the systems of "${game.name}" connect, the way a systems designer draws a game's web. Every link is one of:
+- feeds: the first changes or drives the second (Hunger feeds Health; the torch feeds the creature's attention).
+- needs: the first can't work without the second (photographing a diagnostic feature needs the creature's reveal).
+- against: the two pull against each other, a trade-off the player feels (using the torch against staying hidden).
+Only connections the GDD or the code really has, between the parts below (use their ids; prefer the narrowest part, a subsection over its section). Leave out the obvious "a subsection belongs to its section". Most important first.
+
+The GDD: ${files.join(', ') || '(none found)'}. Read it, and the code where it helps.
+The parts:
+${outline(game)}${jungledocs.forRun(game).text}`,
+    });
+    if (result) recordUsage({ account: acct, gameId: game.id, kind: 'gdd-map', result });
+    const out = must(result?.structured_output, clip(result?.result, 300) || 'No map came back.');
+    game.roadmap.links = links(game).filter((l) => l.by === 'director');
+    addLinks(game, out.links || []);
+    game.roadmap.linksStatus = { status: 'done', at: Date.now(), count: links(game).length };
+  })().catch((err) => { game.roadmap.linksStatus = { status: 'error', error: clip(err.message, 300), at: Date.now() }; }).finally(() => { busy.delete(key); save(); changed(); });
+  return publicTree(game);
+}
+
+// The director adds or removes a link by hand.
+export function editLink(gameId, body = {}) {
+  const game = must(orch.getGame(gameId), 'Unknown game');
+  if (body.remove) game.roadmap.links = links(game).filter((l) => l.id !== body.remove);
+  if (body.add) {
+    const { from, to, kind } = body.add;
+    must(isNode(game, from) && isNode(game, to) && from !== to, 'Pick two different parts.');
+    must(LINK_KINDS[kind], 'Pick how they connect.');
+    addLinks(game, [{ from, to, kind, why: String(body.add.why || '').trim() || 'Added by the director.' }], 'director');
+  }
+  save(); changed();
+  return publicTree(game);
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +284,7 @@ export function update(gameId, body = {}) {
   if (s && body.remove) {
     f.subs = f.subs.filter((x) => x !== s);
     for (const t of db.tasks) if (t.gameId === game.id && t.subId === s.id) delete t.subId;
+    game.roadmap.links = links(game).filter((l) => l.from !== s.id && l.to !== s.id);
   }
   if (s && body.move) { const i = f.subs.indexOf(s); const j = i + (body.move < 0 ? -1 : 1); if (j >= 0 && j < f.subs.length) [f.subs[i], f.subs[j]] = [f.subs[j], f.subs[i]]; }
   save(); changed();
@@ -187,8 +296,9 @@ export function note(gameId, { id, text } = {}) {
   const n = must(nodeOf(game, id), 'Unknown section');
   text = must(String(text || '').trim(), 'Write the note first.').slice(0, 6000);
   const where = n.sub ? `${n.section.name} › ${n.sub.name}` : n.section.name;
+  const nb = neighbours(game, id);
   const d = gddedit.draft(game.id, {
-    feedback: `${text}\n\n(This note is about "${where}"; the GDD covers it at ${(n.sub || n.section).gdd || 'a place to find'}. Keep the edits to this part of the design, plus anything elsewhere that would contradict it.)`,
+    feedback: `${text}\n\n(This note is about "${where}"; the GDD covers it at ${(n.sub || n.section).gdd || 'a place to find'}. Keep the edits to this part of the design, plus anything elsewhere that would contradict it.${nb.length ? ` It is connected to other systems: it ${nb.join('; ')}. Check whether the change ripples into those, and edit them too where it does (say so in why).` : ''})`,
     from: where,
   });
   const x = n.sub || n.section;
@@ -212,6 +322,7 @@ export function publicTree(game) {
   const tasks = db.tasks.filter((t) => t.gameId === game.id);
   const count = (pred) => { const ts = tasks.filter(pred); return { open: ts.filter((t) => t.status !== 'done').length, done: ts.filter((t) => t.status === 'done').length }; };
   return {
+    links: links(game), linksStatus: game.roadmap?.linksStatus || null,
     sections: sections(game).map((f) => ({
       id: f.id, name: f.name, area: f.area, core: f.core, summary: f.summary, gdd: f.gdd, gate: f.gate, levels: f.levels, level: roadmap.levelOf(game, f),
       subsStatus: f.subsStatus || null, subsAt: f.subsAt || null, notes: f.notes || [], tickets: count((t) => t.featureId === f.id && !t.subId),
@@ -222,4 +333,5 @@ export function publicTree(game) {
 
 export function init() {
   for (const g of db.games) for (const f of sections(g)) if (['thinking', 'queued'].includes(f.subsStatus?.status)) f.subsStatus = { status: 'error', error: 'Ballast restarted while breaking it down. Try again.' };
+  for (const g of db.games) if (g.roadmap?.linksStatus?.status === 'thinking') g.roadmap.linksStatus = { status: 'error', error: 'Ballast restarted while mapping. Try again.' };
 }

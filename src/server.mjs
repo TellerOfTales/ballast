@@ -306,6 +306,8 @@ route('GET', '/api/games/:id/gddtree', (p) => gddtree.publicTree(must(orch.getGa
 route('POST', '/api/games/:id/gddtree/break', (p, body) => gddtree.breakDown(p.id, body || {}));
 route('PATCH', '/api/games/:id/gddtree', (p, body) => gddtree.update(p.id, body || {}));
 route('POST', '/api/games/:id/gddtree/notes', (p, body) => gddtree.note(p.id, body || {}));
+route('POST', '/api/games/:id/gddtree/map', (p) => gddtree.mapLinks(p.id));
+route('PATCH', '/api/games/:id/gddtree/links', (p, body) => gddtree.editLink(p.id, body || {}));
 route('GET', '/api/games/:id/pipeline', (p) => devpipe.publicPipeline(must(orch.getGame(p.id), 'Unknown game')));
 route('PATCH', '/api/games/:id/pipeline', (p, body) => (body?.on !== undefined ? devpipe.setOn(p.id, body.on) : devpipe.publicPipeline(must(orch.getGame(p.id), 'Unknown game'))));
 route('POST', '/api/games/:id/pipeline/goals', (p, body) => devpipe.setGoal(p.id, body || {}));

@@ -432,6 +432,9 @@ function buildShell() {
         delete GDDV.data[g.id];
         delete GDDV.sig[g.id];
         renderGdd();
+      } else if (gv === 'web') {
+        v.innerHTML = nav + '<div class="scroll pad" style="flex:1" id="gddweb"></div>';
+        renderWeb(true);
       } else if (gv === 'sections') {
         v.innerHTML = nav + '<div class="scroll pad" style="flex:1" id="sections"></div>';
         renderSections();
@@ -538,7 +541,7 @@ function renderLive() {
     case 'board': renderBoard(); break;
     case 'roadmap': renderRoadmap(); break;
     case 'sections': renderSections(); break;
-    case 'gdd': ({ doc: renderGdd, sections: renderSections, roadmap: renderRoadmap, tree: renderTree })[S.gddView || 'tree']?.(); break;
+    case 'gdd': ({ doc: renderGdd, sections: renderSections, roadmap: renderRoadmap, tree: renderTree, web: renderWeb })[S.gddView || 'tree']?.(); break;
     case 'builds': renderBuilds(); break;
     case 'artifacts': renderArtifacts(); renderCloudArtifacts(); break;
   }
@@ -5211,7 +5214,7 @@ document.addEventListener('change', async (e) => {
 
 const TREE = { sel: {}, open: {}, sig: {} };
 const onView = (v) => S.tab === 'gdd' && (S.gddView || 'tree') === v;
-const GDD_VIEWS = [['tree', 'Tree'], ['doc', 'Document'], ['sections', 'Gates'], ['roadmap', 'Roadmap'], ['loops', 'Gameplay Loop']];
+const GDD_VIEWS = [['tree', 'Tree'], ['web', 'Web'], ['doc', 'Document'], ['sections', 'Gates'], ['roadmap', 'Roadmap'], ['loops', 'Gameplay Loop']];
 const AREA_TRACK = { gameplay: 'gameplay', design: 'gameplay', level: 'gameplay', ui: 'gameplay', art: 'art', audio: 'audio', backend: 'tech', tech: 'tech' };
 const LOQ_SHORT = ['L0', 'L1', 'L2', 'L3'];
 
@@ -5312,6 +5315,7 @@ function treeDetail(g, n, tasks, drafts, goals) {
       <div class="row" style="margin-top:6px"><span class="hint grow" style="margin:0">Claude turns it into exact GDD edits and asks about anything it can't decide. You accept them below.</span><button class="primary small">Send note</button></div>
     </form>
     ${notes.map((nt) => { const d = drafts.find((y) => y.id === nt.draftId); return d && ['thinking', 'review', 'error'].includes(d.status) ? gddDraftCard(d) : `<div class="tree-noteline"><span class="hint" style="margin:0">${esc(ago(nt.at))}</span> ${esc(gddClip(nt.text, 200))} ${d ? `<span class="pill${d.status === 'accepted' ? ' success' : ''}">${d.status === 'accepted' ? `GDD v${d.version}` : esc(d.status)}</span>` : ''}</div>`; }).join('')}
+    ${webLinksBlock(g, id)}
     <div class="tree-tickets"><b>Tickets</b> <span class="hint" style="display:inline;margin:0">${openT.length} open · ${mine.length - openT.length} done</span>
       ${openT.length ? `<ul class="pipe-tickets">${openT.slice(0, 10).map((t) => `<li class="${t.status}"><span class="link" data-act="thread-open" data-id="${t.id}">#${t.num}</span> ${esc(t.title)}</li>`).join('')}</ul>` : ''}</div>`;
 }
@@ -5326,6 +5330,7 @@ document.addEventListener('click', (e) => {
   if (tog) { const id = tog.dataset.treeTog; if (open.has(id)) open.delete(id); else open.add(id); if (TREE.sel[gid] !== id) { renderTree(true); return; } }
   if (sel && !tog) TREE.sel[gid] = sel.dataset.treeSel;
   renderTree(true);
+  webSelect();
 });
 document.addEventListener('submit', async (e) => {
   const note = e.target.closest('[data-tree-note]');
@@ -5353,8 +5358,239 @@ document.addEventListener('change', async (e) => {
 });
 
 
+// ---------------------------------------------------------------------------
+// GDD web: every part of the design as a map, with how the systems connect (feeds, needs, pulls
+// against). Laid out by a small force simulation, drawn in SVG; pan by dragging, zoom with the wheel.
+
+const WEB = { pos: {}, sig: {}, view: {}, kinds: { feeds: true, needs: true, against: true }, drag: null };
+const TRACK_COLOR = { gameplay: 'var(--blue)', art: 'var(--accent)', audio: 'var(--violet)', tech: 'var(--muted)' };
+const LINK_LABEL = { feeds: 'feeds', needs: 'needs', against: 'pulls against' };
+const LINK_BACK = { feeds: 'is fed by', needs: 'is needed by', against: 'pulls against' };
+
+// Stable pseudo-random from a string, so the first layout is the same every time.
+const webHash = (s) => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return ((h >>> 0) % 1000) / 1000; };
+
+function webGraph(g) {
+  const feats = S.st.roadmaps?.[g.id]?.features || [];
+  const nodes = [];
+  const tree = [];
+  for (const f of feats) {
+    const track = AREA_TRACK[f.area] || 'gameplay';
+    nodes.push({ id: f.id, name: f.name, sec: true, track, lv: f.level ?? -1, section: f.id });
+    for (const s of f.subs || []) { nodes.push({ id: s.id, name: s.name, sec: false, track, lv: s.base ?? -1, est: s.estimated, section: f.id }); tree.push({ from: f.id, to: s.id }); }
+  }
+  const ids = new Set(nodes.map((n) => n.id));
+  const links = (g.roadmap?.links || []).filter((l) => ids.has(l.from) && ids.has(l.to));
+  return { nodes, tree, links };
+}
+
+function webLayout(gid, graph) {
+  const old = WEB.pos[gid] || {};
+  const secs = graph.nodes.filter((n) => n.sec);
+  const P = {};
+  graph.nodes.forEach((n) => {
+    if (old[n.id]) { P[n.id] = { ...old[n.id] }; return; }
+    const si = secs.findIndex((s) => s.id === n.section);
+    const a = (si / Math.max(1, secs.length)) * Math.PI * 2;
+    const R = 120 + secs.length * 22;
+    const cx = Math.cos(a) * R; const cy = Math.sin(a) * R;
+    P[n.id] = n.sec ? { x: cx, y: cy } : { x: cx + (webHash(n.id) - 0.5) * 90, y: cy + (webHash(n.id + 'y') - 0.5) * 90 };
+  });
+  const list = graph.nodes.map((n) => ({ n, p: P[n.id], vx: 0, vy: 0 }));
+  const at = Object.fromEntries(list.map((x) => [x.n.id, x]));
+  const springs = [
+    ...graph.tree.map((e) => ({ a: at[e.from], b: at[e.to], len: 55, k: 0.06 })),
+    ...graph.links.map((e) => ({ a: at[e.from], b: at[e.to], len: 200, k: 0.008 })),
+  ].filter((s) => s.a && s.b);
+  const fresh = list.some((x) => !old[x.n.id]);
+  const steps = fresh ? 420 : 60;
+  for (let it = 0; it < steps; it++) {
+    const cool = 1 - it / steps;
+    for (let i = 0; i < list.length; i++) {
+      const A = list[i];
+      for (let j = i + 1; j < list.length; j++) {
+        const B = list[j];
+        let dx = A.p.x - B.p.x; let dy = A.p.y - B.p.y;
+        let d2 = dx * dx + dy * dy;
+        if (d2 < 1) { dx = webHash(A.n.id + B.n.id) - 0.5; dy = 0.5 - webHash(B.n.id + A.n.id); d2 = 1; }
+        if (d2 > 640000) continue;
+        const f = (A.n.sec && B.n.sec ? 6000 : A.n.sec || B.n.sec ? 3600 : 2200) / d2;
+        const d = Math.sqrt(d2);
+        A.vx += (dx / d) * f; A.vy += (dy / d) * f; B.vx -= (dx / d) * f; B.vy -= (dy / d) * f;
+      }
+    }
+    for (const s of springs) {
+      const dx = s.b.p.x - s.a.p.x; const dy = s.b.p.y - s.a.p.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (d - s.len) * s.k;
+      s.a.vx += (dx / d) * f; s.a.vy += (dy / d) * f; s.b.vx -= (dx / d) * f; s.b.vy -= (dy / d) * f;
+    }
+    for (const x of list) {
+      x.vx -= x.p.x * 0.003; x.vy -= x.p.y * 0.003;
+      const v = Math.min(30 * cool + 2, Math.hypot(x.vx, x.vy));
+      const m = Math.hypot(x.vx, x.vy) || 1;
+      x.p.x += (x.vx / m) * v; x.p.y += (x.vy / m) * v;
+      x.vx *= 0.5; x.vy *= 0.5;
+    }
+  }
+  WEB.pos[gid] = P;
+  return P;
+}
+
+// Short labels: "Level 1: Cabbagetown Tunnel Monster (Toronto)" → "Level 1: Cabbagetown Tunnel Monster".
+const webLabel = (name) => { const s = String(name).replace(/\s*\([^)]*\)\s*$/, '').split(':')[0].length < 9 ? String(name).replace(/\s*\([^)]*\)\s*$/, '') : String(name).split(/[:,(]/)[0].trim(); return s.length > 30 ? `${s.slice(0, 28)}…` : s; };
+const webR = (n) => (n.sec ? 11 + Math.max(0, n.lv) * 2.5 : 6 + Math.max(0, n.lv) * 2);
+
+function renderWeb(fresh = false) {
+  const el = $('#gddweb');
+  if (!el) return;
+  if (!fresh && el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  const g = game();
+  const graph = webGraph(g);
+  const st = g.roadmap?.linksStatus;
+  const shape = JSON.stringify([graph.nodes.map((n) => [n.id, n.lv, n.name]), graph.links.map((l) => [l.id, l.kind]), WEB.kinds, st?.status]);
+  const goals = Object.values(g.pipeline?.tracks || {}).map((t) => t.goal).filter((x) => x?.status === 'active');
+  if (!graph.nodes.length) {
+    el.innerHTML = `<div class="card"><p style="margin:0 0 8px">The GDD isn't broken into sections yet.</p><button class="primary small" data-act="tab" data-tab="roadmap">Break the GDD into sections</button></div>`;
+    return;
+  }
+  if (fresh || WEB.sig[g.id] !== shape || !$('#web-svg', el)) {
+    WEB.sig[g.id] = shape;
+    const P = webLayout(g.id, graph);
+    const inGoal = new Set(goals.flatMap((x) => x.sectionIds));
+    const shown = graph.links.filter((l) => WEB.kinds[l.kind]);
+    const line = (l, cls) => { const a = P[l.from]; const b = P[l.to]; return `<line class="${cls}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" data-from="${l.from}" data-to="${l.to}"${l.kind ? ` marker-end="${l.kind === 'against' ? '' : `url(#wa-${l.kind})`}"` : ''}><title>${esc(l.why || '')}</title></line>`; };
+    const nodeSvg = (n) => { const p = P[n.id]; const r = webR(n); const col = TRACK_COLOR[n.track]; return `<g class="wn${n.sec ? ' sec' : ''}${inGoal.has(n.id) ? ' goal' : ''}" data-tree-sel="${n.id}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})">
+        ${inGoal.has(n.id) ? `<circle r="${r + 6}" class="wn-halo"/>` : ''}
+        <circle r="${r}" style="${n.sec ? `stroke:${col};fill:var(--panel-2)` : `fill:${col}${n.lv < 0 ? ';fill-opacity:.35' : ''}`}"/>
+        <text y="${r + 12}" text-anchor="middle">${esc(n.sec ? webLabel(n.name) : n.name.length > 30 ? `${n.name.slice(0, 28)}…` : n.name)}${n.lv >= 0 ? ` · L${n.lv}${n.est ? '?' : ''}` : ''}</text><title>${esc(n.name)}</title></g>`; };
+    const counts = { feeds: 0, needs: 0, against: 0 };
+    for (const l of graph.links) counts[l.kind]++;
+    el.innerHTML = `
+      <div class="row pf-top"><h2 class="grow" style="margin:0">GDD web</h2>
+        ${st?.status === 'thinking' ? '<span class="hint" style="margin:0">Mapping the connections…</span>' : `<button class="${graph.links.length ? 'ghost' : 'primary'} small" data-act="web-map">${graph.links.length ? 'Map the connections again' : 'Find the connections'}</button>`}</div>
+      <p class="hint">Every part of the design and how the systems connect. An arrow means the first <b>feeds</b> the second (changes it), a dashed arrow that it <b>needs</b> it, a dotted line that the two <b>pull against</b> each other. Goals build what a part needs first; a note on a part checks what it feeds; test plans check the neighbours. ${graph.nodes.some((n) => !n.sec) ? '' : 'Break sections into subsections on the Tree view for a finer web. '}Drag to move around, scroll to zoom, click a part.</p>
+      ${st?.status === 'error' ? `<p style="color:var(--red)">${esc(st.error || '')}</p>` : ''}
+      <div class="web-bar">${Object.entries(LINK_LABEL).map(([k, l]) => `<label class="check web-k ${k}"><input type="checkbox" data-web-kind="${k}"${WEB.kinds[k] ? ' checked' : ''}><i></i><span>${l} <span class="hint" style="display:inline;margin:0">${counts[k]}</span></span></label>`).join('')}
+        <span class="grow"></span>${Object.entries(TRACK_COLOR).map(([t, c]) => `<span class="web-legend"><i style="background:${c}"></i>${t}</span>`).join('')}<button class="ghost small" data-act="web-fit">Fit</button></div>
+      <div class="web-wrap">
+        <svg id="web-svg" class="web-svg"><defs>
+          <marker id="wa-feeds" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8b94a3"/></marker>
+          <marker id="wa-needs" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5aa9ff"/></marker></defs>
+          <g id="web-g">${graph.tree.map((e) => line(e, 'we tree')).join('')}${shown.map((l) => line(l, `we ${l.kind}`)).join('')}${graph.nodes.filter((n) => n.sec).map(nodeSvg).join('')}${graph.nodes.filter((n) => !n.sec).map(nodeSvg).join('')}</g></svg>
+        <div class="web-panel" id="web-panel"></div>
+      </div>`;
+    if (!WEB.view[g.id]) requestAnimationFrame(() => webFit());
+    else webApply();
+  }
+  webSelect();
+}
+
+function webApply() {
+  const v = WEB.view[S.gameId];
+  const gEl = $('#web-g');
+  if (gEl && v) gEl.setAttribute('transform', `translate(${v.x.toFixed(1)},${v.y.toFixed(1)}) scale(${v.k.toFixed(3)})`);
+  $('#web-svg')?.classList.toggle('far', (v?.k || 1) < 0.7);
+}
+function webFit() {
+  const svg = $('#web-svg');
+  const P = WEB.pos[S.gameId];
+  if (!svg || !P) return;
+  const xs = Object.values(P).map((p) => p.x); const ys = Object.values(P).map((p) => p.y);
+  const w = svg.clientWidth || 800; const h = svg.clientHeight || 600;
+  const minX = Math.min(...xs) - 60; const maxX = Math.max(...xs) + 60; const minY = Math.min(...ys) - 40; const maxY = Math.max(...ys) + 50;
+  if (w < 120 || h < 120) { requestAnimationFrame(() => webFit()); return; } // not laid out yet
+  const k = Math.min(2, w / (maxX - minX), h / (maxY - minY));
+  WEB.view[S.gameId] = { k, x: w / 2 - ((minX + maxX) / 2) * k, y: h / 2 - ((minY + maxY) / 2) * k };
+  webApply();
+}
+
+// Selection: the part, its neighbours and their lines light up; the panel shows the part.
+function webSelect() {
+  const g = game();
+  const sel = TREE.sel[g.id];
+  const svg = $('#web-svg');
+  const panel = $('#web-panel');
+  if (!svg || !panel) return;
+  const near = new Set([sel]);
+  for (const l of g.roadmap?.links || []) { if (l.from === sel) near.add(l.to); if (l.to === sel) near.add(l.from); }
+  const n = treeNode(g, sel);
+  if (n?.sub) near.add(n.section.id);
+  if (n && !n.sub) for (const s of n.section.subs || []) near.add(s.id);
+  svg.classList.toggle('focus', !!n);
+  for (const el of svg.querySelectorAll('.wn')) { el.classList.toggle('sel', el.dataset.treeSel === sel); el.classList.toggle('near', near.has(el.dataset.treeSel)); }
+  for (const el of svg.querySelectorAll('.we')) el.classList.toggle('near', el.dataset.from === sel || el.dataset.to === sel);
+  const x = n && (n.sub || n.section);
+  const psig = JSON.stringify([sel, x, (g.roadmap?.links || []).filter((l) => l.from === sel || l.to === sel), (g.gdd?.drafts || []).map((d) => [d.id, d.status]), tasksOf(g.id).filter((t) => t.featureId === sel || t.subId === sel).map((t) => t.status), g.gyms, Object.values(g.pipeline?.tracks || {}).map((t) => t.goal?.id)]);
+  if (panel.dataset.view === psig) return;
+  if (!panel.contains(document.activeElement) || !/TEXTAREA|INPUT|SELECT/.test(document.activeElement?.tagName)) {
+    panel.dataset.view = psig;
+    if (!n) { panel.innerHTML = '<p class="hint">Click a part to see it, its connections and its notes.</p>'; return; }
+    const tasks = tasksOf(g.id);
+    const goals = Object.values(g.pipeline?.tracks || {}).map((t) => t.goal).filter((x) => x?.status === 'active');
+    panel.innerHTML = treeDetail(g, n, tasks, g.gdd?.drafts || [], goals);
+  }
+}
+
+// What a part connects to, with a way to add and remove links (in the tree's and the web's panels).
+function webLinksBlock(g, id) {
+  const ls = (g.roadmap?.links || []).filter((l) => l.from === id || l.to === id);
+  const all = (S.st.roadmaps?.[g.id]?.features || []).flatMap((f) => [{ id: f.id, name: f.name }, ...(f.subs || []).map((s) => ({ id: s.id, name: `${f.name} › ${s.name}` }))]).filter((x) => x.id !== id);
+  return `<div class="tree-links"><b>Connections</b> <span class="hint" style="display:inline;margin:0">${ls.length || 'none yet'}</span>
+    ${ls.length ? `<ul>${ls.map((l) => { const out = l.from === id; const other = out ? l.to : l.from; return `<li><span class="wk ${l.kind}">${out ? LINK_LABEL[l.kind] : LINK_BACK[l.kind]}</span> <span class="link" data-tree-sel="${other}">${esc(treeName(g, other))}</span> <span class="hint" style="display:inline;margin:0">${esc(l.why || '')}${l.by === 'director' ? ' (yours)' : ''}</span> <a href="#" class="lp-x" data-act="web-unlink" data-id="${l.id}" title="Remove this connection">✕</a></li>`; }).join('')}</ul>` : ''}
+    <form class="row web-link-add" data-web-link="${id}" style="gap:6px;margin-top:6px;flex-wrap:wrap"><select class="mini" name="kind" style="margin:0">${Object.entries(LINK_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+      <select class="mini" name="to" style="margin:0;max-width:260px"><option value="">another part…</option>${all.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select><button class="ghost small">Connect</button></form></div>`;
+}
+
+document.addEventListener('submit', async (e) => {
+  const f = e.target.closest('[data-web-link]');
+  if (!f) return;
+  e.preventDefault();
+  if (!f.to.value) return;
+  try { await api('PATCH', `/api/games/${S.gameId}/gddtree/links`, { add: { from: f.dataset.webLink, to: f.to.value, kind: f.kind.value } }); } catch (err) { fail(err); }
+});
+document.addEventListener('change', (e) => {
+  const k = e.target.closest('[data-web-kind]');
+  if (!k) return;
+  WEB.kinds[k.dataset.webKind] = k.checked;
+  renderWeb(true);
+});
+// Pan and zoom.
+document.addEventListener('pointerdown', (e) => {
+  const svg = e.target.closest?.('#web-svg');
+  if (!svg || e.button !== 0) return;
+  const v = WEB.view[S.gameId];
+  if (!v) return;
+  WEB.drag = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y, moved: false };
+});
+document.addEventListener('pointermove', (e) => {
+  const d = WEB.drag;
+  if (!d) return;
+  const dx = e.clientX - d.x; const dy = e.clientY - d.y;
+  if (!d.moved && Math.hypot(dx, dy) < 4) return;
+  d.moved = true;
+  const v = WEB.view[S.gameId];
+  v.x = d.vx + dx; v.y = d.vy + dy;
+  webApply();
+});
+document.addEventListener('pointerup', () => { if (WEB.drag?.moved) WEB.justDragged = Date.now(); WEB.drag = null; });
+document.addEventListener('click', (e) => { if (WEB.justDragged && Date.now() - WEB.justDragged < 50 && e.target.closest?.('#web-svg')) { e.stopPropagation(); e.preventDefault(); } }, true);
+document.addEventListener('wheel', (e) => {
+  const svg = e.target.closest?.('#web-svg');
+  if (!svg) return;
+  e.preventDefault();
+  const v = WEB.view[S.gameId];
+  if (!v) return;
+  const r = svg.getBoundingClientRect();
+  const px = e.clientX - r.left; const py = e.clientY - r.top;
+  const k2 = Math.max(0.15, Math.min(4, v.k * Math.exp(-e.deltaY * 0.0015)));
+  v.x = px - ((px - v.x) * k2) / v.k; v.y = py - ((py - v.y) * k2) / v.k; v.k = k2;
+  webApply();
+}, { passive: false });
+
+
 function openTab(tab) {
-  if (['sections', 'roadmap', 'loops', 'tree', 'doc'].includes(tab)) { S.gddView = tab; store('gddView', tab); tab = 'gdd'; }
+  if (['sections', 'roadmap', 'loops', 'tree', 'web', 'doc'].includes(tab)) { S.gddView = tab; store('gddView', tab); tab = 'gdd'; }
   S.tab = tab;
   store('tab', tab);
   renderLive();
@@ -5570,6 +5806,9 @@ const ACTIONS = {
   'tab': (d) => openTab(d.tab),
   'tabs-more': () => { S.moreTabs = !S.moreTabs; renderTabs(); },
   'pipe-stage': async (d) => { await api('PATCH', `/api/games/${S.gameId}/pipeline/tracks/${d.track}`, { stage: d.stage }); loadPipe(); },
+  'web-map': async () => { await api('POST', `/api/games/${S.gameId}/gddtree/map`); toast('Mapping how the systems connect (a few minutes).'); },
+  'web-fit': () => webFit(),
+  'web-unlink': (d) => api('PATCH', `/api/games/${S.gameId}/gddtree/links`, { remove: d.id }),
   'tree-open': (d) => { TREE.sel[S.gameId] = d.id; openTab('tree'); },
   'tree-break-all': async () => { await api('POST', `/api/games/${S.gameId}/gddtree/break`, {}); toast('Breaking every section into subsections, two at a time (a few minutes each).'); },
   'tree-break': async (d) => { await api('POST', `/api/games/${S.gameId}/gddtree/break`, { sectionId: d.id }); toast('Reading the GDD and the code (a few minutes).'); },
