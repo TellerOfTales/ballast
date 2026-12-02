@@ -4094,7 +4094,7 @@ const capturesFor = (gid, filter) => S.st.artifacts.filter((a) => a.gameId === g
 
 function thumb(a) {
   const url = artUrl(a);
-  const inner = a.kind === 'image' ? `<img src="${url}" loading="lazy" alt="">`
+  const inner = a.kind === 'image' ? thumbImg(url)
     : a.kind === 'video' ? `<video src="${url}" muted loop playsinline preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause()"></video>`
     : a.kind === 'audio' ? '<span>♪ AUDIO</span>'
     : `<span>${esc(a.kind.toUpperCase())}</span>`;
@@ -4111,8 +4111,53 @@ function targetsFor(task, g) {
   return (hits.length ? hits : pool).slice(0, 4);
 }
 const targetUrl = (x) => fileUrl('targets', x.gameId, x.id, x.file);
+// Thumbnails: references and captures can be 4K PNGs (33 MB each once decoded). Each is decoded
+// once, two at a time, drawn down to a small JPEG kept in memory, and every thumbnail of it uses that.
+const THUMBS = new Map(); // url -> small data URL (or the url itself if it can't be shrunk)
+const thumbJobs = new Map(); // url -> pending promise
+const thumbQueue = [];
+let thumbsRunning = 0;
+// The markup stays the same once the thumbnail exists (so unchanged views aren't rebuilt); a cached
+// thumbnail is filled in before the next paint.
+const thumbImg = (url) => `<img data-thumb="${url}" alt="">`;
+function makeThumb(url) {
+  if (THUMBS.has(url)) return Promise.resolve(THUMBS.get(url));
+  if (!thumbJobs.has(url)) thumbJobs.set(url, new Promise((done) => { thumbQueue.push({ url, done }); pumpThumbs(); }));
+  return thumbJobs.get(url);
+}
+function pumpThumbs() {
+  while (thumbsRunning < 2 && thumbQueue.length) {
+    const { url, done } = thumbQueue.shift();
+    thumbsRunning++;
+    const img = new Image();
+    // Let go of the full-size image (its handlers first: clearing src fires onerror).
+    const finish = (src) => { img.onload = img.onerror = null; img.removeAttribute('src'); THUMBS.set(url, src); thumbJobs.delete(url); thumbsRunning--; done(src); pumpThumbs(); };
+    img.onload = () => {
+      try {
+        const k = Math.min(1, 360 / Math.max(img.naturalWidth, img.naturalHeight));
+        if (k === 1) return finish(url);
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * k);
+        c.height = Math.round(img.naturalHeight * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        finish(c.toDataURL('image/jpeg', 0.82));
+      } catch { finish(url); }
+    };
+    img.onerror = () => finish(url);
+    img.src = url;
+  }
+}
+function fillThumbs(root = document) {
+  for (const el of root.querySelectorAll('img[data-thumb]:not([src])')) {
+    const url = el.dataset.thumb;
+    if (THUMBS.has(url)) { el.src = THUMBS.get(url); continue; }
+    makeThumb(url).then((src) => document.querySelectorAll('img[data-thumb]:not([src])').forEach((x) => { if (x.dataset.thumb === url) x.src = src; }));
+  }
+}
+// Any view that draws thumbnails gets them filled (observer callbacks run before the next paint).
+new MutationObserver(() => fillThumbs()).observe(document.documentElement, { childList: true, subtree: true });
 function targetThumb(x) {
-  const inner = x.kind === 'image' ? `<img src="${targetUrl(x)}" loading="lazy" alt="">`
+  const inner = x.kind === 'image' ? thumbImg(targetUrl(x))
     : x.kind === 'video' ? `<video src="${targetUrl(x)}" muted loop playsinline preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause()"></video>`
     : `<span>${esc(x.kind.toUpperCase())}</span>`;
   return `<button class="cap target-cap" data-act="target-view" data-id="${x.id}" title="${esc(x.title)}">${inner}<span class="cap-badge">target</span><span class="cap-title">${esc(x.title)}</span></button>`;
@@ -4203,12 +4248,9 @@ function renderDept(d) {
     <p class="hint" style="margin-top:4px">${esc(MODE_INFO[mode].text(g))}</p>
     ${unfiled ? `<div class="card suggestion" style="margin-top:10px"><b>Earlier work</b><span class="hint" style="margin:0">${unfiled} task${unfiled > 1 ? 's' : ''} on this game finished before review was set up.</span>
       <div style="margin-top:8px"><button class="btn small" data-act="queue-earlier">Queue them for review</button> <span class="hint" style="display:inline">Each department follows its mode; nothing is un-merged.</span></div></div>` : ''}`;
-  if (top) top.innerHTML = headHtml;
+  if (top && top._html !== headHtml) { top._html = headHtml; top.innerHTML = headHtml; }
 
-  // Folded sections the director opened or closed stay that way through re-renders.
-  const folds = new Map([...el.querySelectorAll('details[data-key]')].map((x) => [x.dataset.key, x.open]));
-  queueMicrotask(() => el.querySelectorAll('details[data-key]').forEach((x) => { if (folds.has(x.dataset.key)) x.open = folds.get(x.dataset.key); }));
-  el.innerHTML = `
+  const html = `
     ${d === 'art' ? lookSection(g) + subjectsSection(g) : ''}
     ${liveNotes.length ? `<section><div class="section-head"><h3>${esc(label)} notes</h3><span class="hint">${liveNotes.filter((n) => n.status === 'new').length} waiting · ${liveNotes.filter((n) => n.status === 'tasked').length} tasked</span></div>
       ${liveNotes.map(deptNoteCard).join('')}</section>` : ''}
@@ -4251,6 +4293,15 @@ function renderDept(d) {
       ${recent.map((t) => `<div class="tline"><span class="num">#${t.num}</span> ${esc(t.title.replace(/^\s*\[[^\]]+\]\s*/, ''))} <span class="hint" style="display:inline">· ${esc(agentOf(t.doneBy)?.name || '')} · ${({ changes: 'changes requested', auto: 'auto-approved', skipped: 'not reviewed', approved: 'approved' })[t.review?.state] || 'finished'}${t.pr ? ` · <a href="${esc(t.pr)}" target="_blank" rel="noopener">PR</a>` : ''}</span></div>`).join('')}</details></section>` : ''}
 
     ${archived.length ? `<section><details><summary class="hint" style="display:inline;cursor:pointer">Archived notes (${archived.length})</summary>${archived.map(deptNoteCard).join('')}</details></section>` : ''}`;
+  // Live updates arrive several times a second while agents work; rebuilding the tab each time
+  // re-creates every image on it. Only touch the page when what it shows changed.
+  if (el._html === html) return;
+  el._html = html;
+  // Folded sections the director opened or closed stay that way through re-renders.
+  const folds = new Map([...el.querySelectorAll('details[data-key]')].map((x) => [x.dataset.key, x.open]));
+  el.innerHTML = html;
+  el.querySelectorAll('details[data-key]').forEach((x) => { if (folds.has(x.dataset.key)) x.open = folds.get(x.dataset.key); });
+  fillThumbs(el);
 }
 
 // A department note: NEW (waiting / picked up) -> TASKED (linked tasks with live status) -> ARCHIVED.
