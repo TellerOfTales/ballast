@@ -21,6 +21,7 @@ import * as focus from './focus.mjs';
 import * as gddedit from './gddedit.mjs';
 import * as deptnotes from './deptnotes.mjs';
 import * as targets from './targets.mjs';
+import * as lookdev from './lookdev.mjs';
 
 const dispatching = new Set(); // agentIds with a session being created
 export const isDispatching = (agentId) => dispatching.has(agentId);
@@ -198,6 +199,9 @@ export async function dispatch(agent, item) {
     // Quality targets for these tasks, read from the targets branch (cloud can't see this PC).
     const refs = [...new Map(tasks.flatMap((t) => targets.forTask({ ...t, discipline: t.discipline || review.disciplineOf(t.title) }, game)).map((r) => [r.id, r])).values()];
     if (refs.length && game.targetsShared && !game.targetsShared.error) prompt += `\n\n${P.targetsCloud(targets.describe(refs, { local: false }), targets.TARGETS_BRANCH)}`;
+    // The look bible and every art reference with its role, for art, UI and VFX tickets.
+    const look = tasks.find((t) => lookdev.isVisual(t));
+    if (look) prompt += lookdev.claimNote(game, look, { local: false });
     // Working in a department means picking up its waiting note; the breakdown comes back in
     // the first task's report.
     for (const t of tasks) {

@@ -45,6 +45,7 @@ import * as workbench from './workbench.mjs';
 import * as gddedit from './gddedit.mjs';
 import * as devpipe from './pipeline.mjs';
 import * as gddtree from './gddtree.mjs';
+import * as lookdev from './lookdev.mjs';
 import * as daily from './daily.mjs';
 import * as jungledocs from './jungledocs.mjs';
 import * as video from './video.mjs';
@@ -326,7 +327,17 @@ route('POST', '/api/games/:id/gyms', (p, body) => workbench.requestGym(p.id, bod
 route('POST', '/api/games/:id/gyms/:gym/note', (p, body) => workbench.gymNote(p.id, p.gym, body?.text));
 route('DELETE', '/api/games/:id/gyms/:gym', (p) => workbench.removeGym(p.id, p.gym));
 route('POST', '/api/games/:id/subjects', (p, body) => workbench.saveSubject(p.id, body || {}));
-route('POST', '/api/games/:id/subjects/:sub/round', (p, body) => workbench.startRound(p.id, p.sub, body || {}));
+route('POST', '/api/games/:id/subjects/:sub/round', (p, body) => workbench.startRound(p.id, p.sub, { notes: body?.notes, variants: body?.variants }));
+route('POST', '/api/games/:id/subjects/:sub/pick', (p, body) => workbench.pickVariant(p.id, p.sub, body || {}));
+route('POST', '/api/games/:id/subjects/:sub/critique', (p) => workbench.recritique(p.id, p.sub));
+// The look: references with roles, the look bible (drafts, versions), the look kit.
+route('GET', '/api/games/:id/look', (p) => lookdev.publicLook(must(orch.getGame(p.id), 'Unknown game')));
+route('PATCH', '/api/games/:id/look/refs', (p, body) => lookdev.setRef(p.id, body || {}));
+route('POST', '/api/games/:id/look/extract', (p) => lookdev.draft(p.id, { kind: 'extract' }));
+route('POST', '/api/games/:id/look/notes', (p, body) => lookdev.draft(p.id, { note: must(String(body?.text || '').trim(), 'Write a note on the look.'), kind: 'note' }));
+route('PATCH', '/api/games/:id/look/drafts/:draft', (p, body) => lookdev.updateDraft(p.id, p.draft, body || {}));
+route('POST', '/api/games/:id/look/kit', (p) => lookdev.requestKit(p.id));
+route('PATCH', '/api/games/:id/look', (p, body) => lookdev.settings(p.id, body || {}));
 route('PATCH', '/api/games/:id/subjects/:sub', (p, body) => workbench.updateSubject(p.id, p.sub, body || {}));
 route('PATCH', '/api/games/:id/gates', (p, body) => gates.update(p.id, body));
 route('POST', '/api/games/:id/gates/sort', (p) => gates.sort(p.id));
@@ -575,6 +586,7 @@ server.listen(PORT, HOST, async () => {
   gddedit.init();
   devpipe.init();
   gddtree.init();
+  lookdev.init();
   daily.init();
   jungledocs.init();
   remote.repairSplitQuestions();

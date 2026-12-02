@@ -2427,6 +2427,80 @@ function gymAskModal(sectionId, gymId) {
   });
 }
 
+// --- The look (Art tab): references with roles, the look bible, the critic, the look kit (src/lookdev.mjs)
+
+const LOOK_ROLE_HINT = {
+  look: 'Everything about it', palette: 'Its colours only', lighting: 'Its light only', materials: 'Its surfaces and texture',
+  shape: 'Its shapes and silhouettes', framing: 'Its camera and framing', detail: 'How much detail', avoid: 'What the look is NOT', skip: 'Left out',
+};
+
+function lookSection(g) {
+  const L = S.st.looks?.[g.id] || null;
+  const refs = L?.refs || (S.st.targets || []).filter((x) => x.gameId === g.id && x.discipline === 'art').map((x) => ({ ...x, role: 'look', take: '', readable: /\.(png|jpe?g|gif|webp)$/i.test(x.file) }));
+  const roles = L?.roles || LOOK_ROLE_HINT;
+  const b = L?.bible;
+  const drafts = (L?.drafts || []).filter((d) => d.status !== 'accepted');
+  const kit = L?.kit || { status: 'none' };
+  const thinking = drafts.some((d) => d.status === 'thinking');
+  const refRow = (r) => `<div class="look-ref${r.role === 'skip' ? ' skip' : ''}">
+      ${targetThumb(r)}
+      <div class="look-ref-body">
+        <select class="mini" data-look-role="${r.id}" title="What this reference is for">${Object.entries(roles).map(([k, l]) => `<option value="${k}"${r.role === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+        <input class="mini" data-look-take="${r.id}" value="${esc(r.take || '')}" placeholder="${esc(LOOK_ROLE_HINT[r.role] || '')}: what exactly? e.g. the sodium-orange pools" maxlength="400">
+        ${r.readable === false ? '<span class="hint" style="margin:0">Claude can\'t open this format (use PNG, JPEG, WebP).</span>' : ''}
+      </div></div>`;
+  const draftCard = (d) => d.status === 'thinking'
+    ? `<div class="card look-draft"><span class="look-spin"></span> ${d.kind === 'extract' ? 'Studying every reference and writing the look down…' : d.kind === 'pick' ? 'Writing your pick into the bible…' : 'Revising the bible for your note…'} <span class="hint" style="display:inline">(a few minutes)</span>${d.note ? `<div class="hint" style="margin:4px 0 0">${esc(d.note.slice(0, 300))}</div>` : ''}</div>`
+    : d.status === 'error' ? `<div class="card look-draft error"><b>The ${d.kind === 'extract' ? 'extraction' : 'revision'} failed:</b> ${esc(d.error || '')} <button class="ghost small" data-act="look-draft" data-id="${d.id}" data-do="discard">Dismiss</button></div>`
+    : `<div class="card look-draft review"><div class="row" style="gap:8px"><b class="grow">${b ? 'Proposed changes to the look bible' : 'The first look bible'}${d.note ? '' : ' from your references'}</b>
+        <button class="primary small" data-act="look-draft" data-id="${d.id}" data-do="accept">Accept as v${(L?.version || 0) + 1}</button><button class="ghost small" data-act="look-draft" data-id="${d.id}" data-do="discard">Discard</button></div>
+      ${d.note ? `<div class="hint" style="margin:4px 0">Your note: ${esc(d.note.slice(0, 400))}</div>` : ''}
+      ${d.changes?.length ? `<ul class="look-changes">${d.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+      <details data-key="draft-${d.id}"${b ? '' : ' open'}><summary>The whole draft</summary>${bibleHtml(d.bible)}</details></div>`;
+  return `<section id="look"><div class="section-head"><h3>Look</h3><span class="hint">Your references turned into rules every art, UI and VFX ticket carries, and a critic that checks each art round against them before you see it</span>
+      ${refs.length ? `<button class="${b ? 'ghost' : 'primary'} small" data-act="look-extract"${thinking ? ' disabled' : ''} title="${b ? 'Write the bible again from the references (it proposes; you accept)' : 'Claude opens every reference and writes the look down'}">${b ? 'Re-extract' : 'Extract the look bible'}</button>` : ''}
+      <label class="check" style="margin:0" title="Claude compares each finished art round with the references and the bible, and sends it back for fixes (up to ${L?.maxCriticRounds || 2} times) before it reaches you"><input type="checkbox" data-look-critic${L?.critic === false ? '' : ' checked'}><span>Critic before me</span></label></div>
+    ${!refs.length ? '<p class="hint">Add reference images under Quality targets on this tab first; then say what each one is for.</p>' : `<details class="look-refs" data-key="look-refs"${b ? '' : ' open'}><summary><b>References (${refs.length})</b> <span class="hint" style="display:inline">what each one is for: ${Object.entries(refs.reduce((m, r) => ((m[r.role] = (m[r.role] || 0) + 1), m), {})).map(([k, n]) => `${n} ${esc((roles[k] || k).toLowerCase())}`).join(', ')}</span></summary>
+      <p class="hint">A reference does one job. Mark a photo you like for its light as Lighting, a game you like for its colours as Palette, and the look you don't want as Avoid; then the bible and every agent take only that from it.</p>
+      <div class="look-ref-grid">${refs.map(refRow).join('')}</div></details>`}
+    ${drafts.map(draftCard).join('')}
+    ${b ? `<div class="card look-bible"><div class="row" style="gap:8px"><b class="grow">Look bible v${L.version}</b>${L.versions?.length > 1 ? `<details class="look-versions" data-key="look-versions"><summary class="hint" style="display:inline">History</summary><ul>${L.versions.map((v) => `<li><b>v${v.v}</b> ${esc(new Date(v.at).toLocaleDateString())} · ${esc(v.by || '')}: ${esc((v.summary || '').slice(0, 200))}</li>`).join('')}</ul></details>` : ''}</div>
+        ${bibleHtml(b)}
+        <form class="look-note" data-look-note><textarea name="text" rows="2" placeholder="A note on the look, e.g. 'shadows should be warmer, never blue', 'outlines only on characters', 'less bloom'. It becomes a proposed edit to the bible."></textarea><button class="ghost small"${thinking ? ' disabled' : ''}>Revise the bible</button></form></div>
+      <div class="card look-kit"><b>Look kit</b> ${kit.status === 'ready' ? `<span class="pill success">ready</span><div class="hint" style="margin:4px 0 0">${kit.open ? `Scene: <code>${esc(kit.open)}</code><br>` : ''}${kit.check ? `Look check: <code>${esc(kit.check)}</code><br>` : ''}${kit.sbs ? `Side by side: <code>${esc(kit.sbs)}</code>` : ''}</div><button class="ghost small" data-act="look-kit" style="margin-top:6px">Rebuild it from v${L.version}</button>`
+        : kit.status === 'building' ? `<span class="pill">being built</span> <span class="hint" style="display:inline">#${kit.taskNum}: the palette, materials, lights and post as code, a look-development scene, a look-check script</span>`
+        : `<span class="hint" style="display:inline">${kit.status === 'failed' ? `Failed: ${esc(kit.error || '')} ` : ''}The look in code (palette, shared materials, light rig, post), a look-development scene with locked cameras, and a script that measures a capture against the bible. Art rounds render in it so rounds compare.</span> <button class="primary small" data-act="look-kit">Build the look kit</button>`}</div>` : ''}
+  </section>`;
+}
+
+function bibleHtml(b) {
+  if (!b) return '';
+  const row = (label, text) => (text && !/^none\b/i.test(text) ? `<div class="look-row"><b>${label}</b><span>${esc(text)}</span></div>` : '');
+  return `<p class="look-sum">${esc(b.summary)}</p>
+    <div class="look-pal">${(b.palette || []).map((p) => `<span class="look-sw" title="${esc(`${p.name}: ${p.use}`)}"><i style="background:${/^#[0-9a-f]{3,8}$/i.test(p.hex) ? p.hex : 'transparent'}"></i><code>${esc(p.hex)}</code> ${esc(p.name)}</span>`).join('')}</div>
+    <details class="look-rules" data-key="look-rules-${b.summary.length}"><summary class="hint" style="display:inline;cursor:pointer">Values, lighting, materials, shapes, pixels, camera, post</summary>${row('Values', b.value)}${row('Lighting', b.lighting)}${row('Materials', b.materials)}${row('Shapes', b.shape)}${row('Pixels', b.pixel)}${row('Camera', b.camera)}${row('Post', b.post)}</details>
+    <div class="look-dd"><div><b>Do</b><ul>${(b.dos || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div><div><b>Don't</b><ul>${(b.donts || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>
+    ${b.checks?.length ? `<div class="look-row"><b>Checks</b><span>${b.checks.map((c) => `${esc(c.name)}: ${esc(c.target)}`).join(' · ')}</span></div>` : ''}
+    ${b.refs?.length ? `<details><summary class="hint" style="display:inline">What each reference gives</summary><ul class="look-changes">${b.refs.map((r) => `<li><b>${esc(r.title)}</b>: ${esc(r.take)}</li>`).join('')}</ul></details>` : ''}`;
+}
+
+// The same reading the server does: "VARIANT A: …" lines in the report, captures named -vA.
+function roundVariants(t, caps) {
+  const lines = [...String(t?.summary || '').matchAll(/^\s*VARIANT\s+([A-D])\s*[:\-–]\s*(.+)$/gim)].map((m) => ({ key: m[1].toUpperCase(), text: m[2].trim() }));
+  return lines.map((v) => ({ ...v, caps: caps.filter((a) => new RegExp(`[-_]v${v.key}(?![a-z])`, 'i').test(`${a.entry} ${a.title}`)) }));
+}
+
+function critiqueHtml(s, r, isLast) {
+  const c = r.critique;
+  if (!c) return '';
+  if (c.status === 'judging') return '<div class="subj-crit"><span class="look-spin"></span> The look critic is comparing it with the references…</div>';
+  if (c.status === 'error') return `<div class="subj-crit"><span class="hint" style="margin:0">The critic couldn't judge it: ${esc(c.error || '')}</span>${isLast ? ` <button class="ghost small" data-act="subject-critique" data-id="${s.id}">Try again</button>` : ''}</div>`;
+  return `<details class="subj-crit" data-key="crit-${r.taskId}"><summary><span class="pill ${c.pass ? 'success' : 'error'}">critic ${c.score}/10</span> <span class="hint" style="display:inline">${c.pass ? 'on the look' : esc(((c.deltas || [])[0] || '').replace(/^(.{120}).+$/, '$1…'))}</span></summary>
+    ${c.checks?.length ? `<ul class="look-changes">${c.checks.map((k) => `<li><b class="crit-${k.result}">${k.result === 'pass' ? '✓' : k.result === 'fail' ? '✕' : '?'}</b> ${esc(k.name)}: ${esc(k.note)}</li>`).join('')}</ul>` : ''}
+    ${c.deltas?.length ? `<b>Still off</b><ol class="look-changes">${c.deltas.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
+    ${c.keep?.length ? `<b>Keep</b><ul class="look-changes">${c.keep.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</details>`;
+}
+
 // --- Art subjects (Art tab)
 
 const SUBJECT_KIND_LABELS = { character: 'Character', creature: 'Creature', level: 'Level', environment: 'Environment', prop: 'Prop', ui: 'UI', vfx: 'Effect', other: 'Other' };
@@ -2452,15 +2526,17 @@ function subjectCard(g, s) {
     ${s.brief ? `<div class="fx-text">${esc(s.brief)}</div>` : ''}
     ${refs.length ? `<div class="caps" style="margin-top:6px">${refs.map(targetThumb).join('')}</div>` : ''}
     ${rounds.map((r, i) => { const t = tasks.find((x) => x.id === r.taskId); const caps = S.st.artifacts.filter((a) => a.taskId === r.taskId && ['image', 'video'].includes(a.kind)); return `<div class="subj-round${i === 0 ? ' latest' : ''}">
-      <div class="row" style="gap:8px"><b>Round ${r.n}</b><span class="hint" style="margin:0">#${r.num} · ${t ? esc(t.status) : 'removed'}${t?.claimedBy && t.status === 'claimed' ? ` · ${esc(agentOf(t.claimedBy)?.name || '')}` : ''}</span>${r.approved ? '<span class="pill success">approved</span>' : ''}</div>
-      ${caps.length ? `<div class="caps">${caps.slice(0, 10).map(thumb).join('')}</div>` : t?.status === 'done' ? '<p class="hint" style="margin:4px 0">No captures came back with this round.</p>' : ''}
+      <div class="row" style="gap:8px"><b>Round ${r.n}</b><span class="hint" style="margin:0">#${r.num} · ${t ? esc(t.status) : 'removed'}${t?.claimedBy && t.status === 'claimed' ? ` · ${esc(agentOf(t.claimedBy)?.name || '')}` : ''}</span>${r.auto ? '<span class="pill" title="Sent back by the look critic, not by you">critic fixes</span>' : ''}${r.variants ? `<span class="pill" title="Three variants along one axis">variants: ${esc(r.variants)}</span>` : ''}${r.approved ? '<span class="pill success">approved</span>' : ''}</div>
+      ${(() => { const vs = r.variants && t?.status === 'done' ? roundVariants(t, caps) : []; if (!vs.length) return caps.length ? `<div class="caps">${caps.slice(0, 10).map(thumb).join('')}</div>` : t?.status === 'done' ? '<p class="hint" style="margin:4px 0">No captures came back with this round.</p>' : ''; const rest = caps.filter((a) => !vs.some((v) => v.caps.includes(a))); return `<div class="subj-vars">${vs.map((v) => `<div class="subj-var${r.picked?.key === v.key ? ' picked' : ''}"><div class="row" style="gap:6px"><b>${v.key}</b><span class="grow hint" style="margin:0">${esc(v.text)}</span>${r.picked?.key === v.key ? '<span class="pill success">picked</span>' : r.picked ? '' : `<button class="primary small" data-act="subject-pick" data-id="${s.id}" data-round="${r.n}" data-key="${v.key}" title="Carry it into the next round and write it into the look bible">Pick ${v.key}</button>`}</div><div class="caps">${v.caps.slice(0, 4).map(thumb).join('')}</div></div>`).join('')}</div>${rest.length ? `<div class="caps">${rest.slice(0, 6).map(thumb).join('')}</div>` : ''}`; })()}
+      ${critiqueHtml(s, r, i === 0)}
       ${t?.summary && t.status === 'done' ? `<div class="hint" style="margin:4px 0 0">${esc(t.summary.slice(0, 400))}</div>` : ''}
       ${r.notes && !(i === 0 && ready && s.status === 'active') ? `<div class="subj-notes"><b>Your notes:</b> ${esc(r.notes)}</div>` : ''}
     </div>`; }).join('')}
     ${s.status === 'approved' ? `<div class="row" style="margin-top:8px"><button class="ghost small" data-act="subject-round" data-id="${s.id}">Start another round</button></div>`
       : !last ? `<div class="row" style="margin-top:8px"><button class="primary small" data-act="subject-round" data-id="${s.id}">Start round 1</button></div>`
       : ready ? `<form class="subj-form" data-subject="${s.id}"><textarea name="notes" rows="3" placeholder="Notes on round ${last.n}: what to change, what to keep…">${esc(last.notes || '')}</textarea>
-          <div class="row" style="gap:6px"><button class="primary small" name="go" value="next">Round ${last.n + 1} with these notes</button><button class="ghost small" name="go" value="approve">Approve round ${last.n}</button><button class="ghost small" name="go" value="pause">Pause</button></div></form>`
+          <div class="row" style="gap:6px;flex-wrap:wrap"><button class="primary small" name="go" value="next">Round ${last.n + 1} with these notes</button><button class="ghost small" name="go" value="approve">Approve round ${last.n}</button><button class="ghost small" name="go" value="pause">Pause</button>${!last.critique && lastTask?.status === 'done' ? `<button type="button" class="ghost small" data-act="subject-critique" data-id="${s.id}" title="Claude compares this round with the references and the look bible">Ask the critic</button>` : ''}</div>
+          <div class="row subj-varrow" style="gap:6px"><span class="hint" style="margin:0">Or pick, don't describe:</span><input class="mini grow" name="variants" placeholder="three variants along… e.g. shadow colour, outline weight, how pixelated" maxlength="200"><button class="ghost small" name="go" value="variants">Round ${last.n + 1} as variants</button></div></form>`
       : '<p class="hint" style="margin:8px 0 0">Round in progress. Give notes when it\'s done.</p>'}
   </div>`;
 }
@@ -2491,11 +2567,18 @@ document.addEventListener('submit', async (e) => {
   const gf = e.target.closest('[data-gym-note]');
   const sf = e.target.closest('[data-subject]');
   const sc = e.target.closest('#scheme-form');
-  if (!gf && !sf && !sc) return;
+  const ln = e.target.closest('[data-look-note]');
+  if (!gf && !sf && !sc && !ln) return;
   e.preventDefault();
   const gid = S.gameId;
   try {
-    if (gf) {
+    if (ln) {
+      const text = ln.text.value.trim();
+      if (!text) return;
+      await api('POST', `/api/games/${gid}/look/notes`, { text });
+      ln.text.value = '';
+      toast('Revising the look bible (a few minutes). You accept the changes.');
+    } else if (gf) {
       const text = gf.text.value.trim();
       if (!text) return;
       gf.text.value = '';
@@ -2505,6 +2588,12 @@ document.addEventListener('submit', async (e) => {
       const go = e.submitter?.value || 'next';
       const notes = sf.notes.value.trim();
       if (go === 'next') { await api('POST', `/api/games/${gid}/subjects/${sf.dataset.subject}/round`, { notes }); toast('Next round is on the board.'); }
+      else if (go === 'variants') {
+        const variants = sf.variants.value.trim();
+        if (!variants) { toast('Say what the variants should differ in.'); return; }
+        await api('POST', `/api/games/${gid}/subjects/${sf.dataset.subject}/round`, { notes, variants });
+        toast('Three variants are on the board. Pick one when they\'re back.');
+      }
       else await api('PATCH', `/api/games/${gid}/subjects/${sf.dataset.subject}`, { notes, status: go === 'approve' ? 'approved' : 'paused' });
     } else {
       const f = formData(sc);
@@ -4116,8 +4205,11 @@ function renderDept(d) {
       <div style="margin-top:8px"><button class="btn small" data-act="queue-earlier">Queue them for review</button> <span class="hint" style="display:inline">Each department follows its mode; nothing is un-merged.</span></div></div>` : ''}`;
   if (top) top.innerHTML = headHtml;
 
+  // Folded sections the director opened or closed stay that way through re-renders.
+  const folds = new Map([...el.querySelectorAll('details[data-key]')].map((x) => [x.dataset.key, x.open]));
+  queueMicrotask(() => el.querySelectorAll('details[data-key]').forEach((x) => { if (folds.has(x.dataset.key)) x.open = folds.get(x.dataset.key); }));
   el.innerHTML = `
-    ${d === 'art' ? subjectsSection(g) : ''}
+    ${d === 'art' ? lookSection(g) + subjectsSection(g) : ''}
     ${liveNotes.length ? `<section><div class="section-head"><h3>${esc(label)} notes</h3><span class="hint">${liveNotes.filter((n) => n.status === 'new').length} waiting · ${liveNotes.filter((n) => n.status === 'tasked').length} tasked</span></div>
       ${liveNotes.map(deptNoteCard).join('')}</section>` : ''}
 
@@ -5112,6 +5204,7 @@ function pipeTrack(g, t) {
   const stepAt = !c ? 0 : { planning: 0, error: 0, building: 1, 'building-game': 1, 'build-failed': 1, testing: 2, judged: 3 }[c.status] ?? 0;
   const sugg = t.suggestion;
   const head = `<div class="row" style="gap:8px"><h3 class="grow" style="margin:0">${t.label}</h3>
+    ${t.id === 'art' ? '<button class="ghost small" data-act="look-open" title="References with roles, the look bible, the critic and the look kit">Look bible</button>' : ''}
     ${t.deptPending ? `<button class="ghost small" data-act="tab" data-tab="${t.dept}" title="Work waiting for your review in the ${esc(t.label)} department">${t.deptPending} to review</button>` : ''}
     <select class="mini" data-pipe-review="${t.id}" title="Who passes this track's goals">${[['director', 'You judge'], ['auto', 'Passes on its own']].map(([v, l]) => `<option value="${v}"${t.review === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
     ${t.stages?.length ? `<div class="pipe-stages">${t.stages.map((s, i) => { const at = t.stages.findIndex((y) => y.id === t.stage); return `<button class="${s.id === t.stage ? 'now' : i < at ? 'done' : ''}" data-act="pipe-stage" data-track="${t.id}" data-stage="${s.id}" title="${esc(s.hint)}">${esc(s.label)}</button>`; }).join('<i>›</i>')}</div>` : ''}`;
@@ -5589,6 +5682,19 @@ document.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 
+document.addEventListener('change', async (e) => {
+  const role = e.target.closest('[data-look-role]');
+  const take = e.target.closest('[data-look-take]');
+  const crit = e.target.closest('[data-look-critic]');
+  if (!role && !take && !crit) return;
+  try {
+    if (role) await api('PATCH', `/api/games/${S.gameId}/look/refs`, { targetId: role.dataset.lookRole, role: role.value });
+    else if (take) await api('PATCH', `/api/games/${S.gameId}/look/refs`, { targetId: take.dataset.lookTake, take: take.value });
+    else await api('PATCH', `/api/games/${S.gameId}/look`, { critic: crit.checked });
+    e.target.blur();
+  } catch (err) { fail(err); }
+});
+
 function openTab(tab) {
   if (['sections', 'roadmap', 'loops', 'tree', 'web', 'doc'].includes(tab)) { S.gddView = tab; store('gddView', tab); tab = 'gdd'; }
   S.tab = tab;
@@ -5700,6 +5806,12 @@ const ACTIONS = {
   'gym-remove': (d) => confirmModal('Forget this gym?', 'Ballast stops showing it. The gym\'s code stays in the game.', 'Forget', () => api('DELETE', `/api/games/${S.gameId}/gyms/${d.id}`)),
   'gym-copy': (d) => { const gym = (game().gyms || []).find((x) => x.id === d.id); copyText(gym?.open || '', 'How to open the gym'); },
   'subject-edit': (d) => subjectModal(d.id || null),
+  'subject-pick': async (d) => { await api('POST', `/api/games/${S.gameId}/subjects/${d.id}/pick`, { round: Number(d.round), key: d.key }); toast(`Picked ${d.key}. It goes into the next round and the look bible.`); },
+  'subject-critique': async (d) => { await api('POST', `/api/games/${S.gameId}/subjects/${d.id}/critique`); toast('The critic is looking (a minute or two).'); },
+  'look-extract': async () => { await api('POST', `/api/games/${S.gameId}/look/extract`); toast('Studying every reference (a few minutes). You accept the bible.'); },
+  'look-draft': async (d) => { await api('PATCH', `/api/games/${S.gameId}/look/drafts/${d.id}`, d.do === 'accept' ? { accept: true } : { discard: true }); if (d.do === 'accept') toast('Accepted. Art, UI and VFX tickets carry it from now on.'); },
+  'look-kit': async () => { await api('POST', `/api/games/${S.gameId}/look/kit`); toast('The look kit is on the board.'); },
+  'look-open': () => { openTab('art'); setTimeout(() => $('#look')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120); },
   'subject-round': async (d) => { await api('POST', `/api/games/${S.gameId}/subjects/${d.id}/round`, {}); toast('Round is on the board.'); },
   'focus-edit': (d) => focusModal(d.id || null),
   'focus-toggle': (d) => api('PATCH', `/api/games/${S.gameId}/focus`, { toggle: d.id }),

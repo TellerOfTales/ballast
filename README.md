@@ -536,7 +536,20 @@ Ballast is built around how a director makes a game: play, notice, write a note,
 
 - **How sections are cut** (GDD tab, Gates view). Choose the scheme the GDD breakdown follows: **Systems** (one section per system, its rules, numbers and feedback, with content inside the system it exercises), **Features**, **Content** (levels, characters, items) or **Player journey**, and add your own instructions ("one section per system: digging, power, air, clients…; art direction is its own section"). Each section gets a kind (system, content, character, level…). **Re-break the GDD this way** keeps the gate and tickets of sections that keep their name; tickets of sections that disappear go back to "no section" for **Sort into sections**.
 - **Gyms** (on a section's card). **Ask for a gym** and say what you want in it. The ticket asks for a test scene that opens directly (a URL query, dev menu or one command) into that one system, with its tuning numbers as live controls, readouts, presets and a one-action reset, built into the game's own code (the engine's way, for Jungle games) without touching the real game's balance. The agent ends its report with `GYM: <how to open it>`, which Ballast puts on the card with a copy link. Notes sent from the gym's box go to that section, so their tickets land there. **Ask for changes** adds to the same gym. Gym tickets go ahead whatever the gates or focuses say.
-- **Art subjects** (Art tab). A character, creature, level, environment, prop, UI or effect with a brief, a section, reference targets (the tab's quality targets) and other references. Each **round** is a ticket carrying the brief, the references, your notes on the earlier rounds and what the last round changed, and asks for captures from the same views every round (turnarounds for characters, fixed camera positions for levels), named by round. Rounds show newest first with their captures, so you compare them side by side. When a round is done: write notes and start the next round, **Approve** it, or **Pause**. A new round waits until the last one is done, and art rounds go ahead whatever the gates or focuses say.
+- **Art subjects** (Art tab). A character, creature, level, environment, prop, UI or effect with a brief, a section, reference targets (the tab's quality targets) and other references. Each **round** is a ticket carrying the brief, the references, your notes on the earlier rounds and what the last round changed, and asks for captures from the same views every round (turnarounds for characters, fixed camera positions for levels), named by round. Rounds show newest first with their captures, so you compare them side by side. When a round is done: write notes and start the next round, **Approve** it, or **Pause**. A new round waits until the last one is done, and art rounds go ahead whatever the gates or focuses say. A finished round goes to the look critic first (see The look), and **Round N as variants** asks for three takes along one axis you name (shadow colour, outline weight, how pixelated) so you pick instead of describe.
+
+## The look
+
+Reference images alone don't steer a model toward one specific look: an agent sees titles, or a pile of pictures with no word on what to take from each. The look section at the top of the Art tab (or **Look bible** on the Pipeline's Art card) turns them into rules (`src/lookdev.mjs`).
+
+- **References with roles.** Each art reference says what it's for: the overall look, palette, lighting, materials, shape, framing, detail, **avoid** (what the look is not) or not used, plus a line on what exactly to take ("the sodium-orange pools"). A photo you like for its light then gives only its light.
+- **The look bible.** **Extract the look bible** has Claude (Opus) open every reference and write the look down as rules another model can follow and a critic can check: a palette of sampled hexes with where each goes, value structure, the light rig, materials, shape language, pixel and outline rules, camera, post-processing, dos and don'ts, and measurable checks. You accept it as v1; it's kept as a file (`~/.ballast/look/<game>/bible.md`) and versioned.
+- **Notes become rules.** A note on the look ("shadows warmer, never blue") becomes a proposed edit to the bible with its changes listed; accept it and it's the next version. Picking a variant writes the choice into the bible on its own (posted to the Feed).
+- **Every visual ticket carries it.** An agent claiming an art, UI or VFX ticket gets the whole bible, every reference with its role and file, an order to open each and say what it takes, and to compare its captures with the references before reporting; each later turn on it starts with a short reminder (the summary and palette). Cloud sessions get the same with the references on the `ballast/targets` branch.
+- **The critic before you.** When an art round is done, Claude compares its captures with the references and the bible and scores it, with checks, what's still off (concrete: hexes, sizes) and what to keep. A round that misses gets a fix round on its own (**critic fixes**, up to two in a row), so what reaches you is already on the look and only taste calls are left. **Critic before me** turns it off; **Ask the critic** judges a round on demand. Variant rounds skip it: those are yours to pick.
+- **The look kit.** **Build the look kit** puts one ticket on the board for the look in code (the palette as constants, shared materials, the light rig, render resolution, outlines, post), a look-development scene with locked cameras, grey and chrome balls, a palette chart and a turntable (a page in the build for web games, `lookdev.html?subject=`), a look-check script that measures a capture against the bible, and a side-by-side tool. Its report ends with `KIT:`, `LOOKCHECK:` and `SIDEBYSIDE:` lines; from then on art rounds render in that scene and report their look-check numbers.
+
+The bible, the critic and extraction use `settings.lookModel` (Opus by default).
 
 ## Pipeline: goal, build, test, verdict
 
@@ -623,6 +636,7 @@ clones/<game>/        Ballast's clone of each cloud game's GitHub repo
 games/<id>/feed.jsonl game feed; attachments/ holds pasted images
 agents/<id>/          transcript.jsonl, system prompt and MCP config
 artifacts/<game>/     published artifacts
+look/<game>/          the look bible, bible.md and every version
 builds/<game>/<id>/   build.log + output/
 ```
 
@@ -637,7 +651,8 @@ builds/<game>/<id>/   build.log + output/
 | `src/jungledocs.mjs` | Jungle Engine docs: daily copy by page hash, change summaries, games checked against changes, docs for runs and agents |
 | `src/claudedocs.mjs` | Claude Docs documents tracked as artifacts: read through the Claude Docs connector, tab by tab, as Markdown |
 | `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, accepting and writing back |
-| `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds |
+| `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds, the critic and variant picks on rounds |
+| `src/lookdev.mjs` | the look: reference roles, the look bible (extraction, notes, picks, versions), the look kit, the critic, the note visual tickets carry |
 | `src/pipeline.mjs` | Pipeline tab: one goal per track, cycles of tickets, builds when a cycle is done, Hit/Iterate verdicts, suggested goals |
 | `src/gddtree.mjs` | GDD tree and web: subsections per section, connections between parts (feeds, needs, pulls against), breakdowns and maps from the GDD and code, notes that become GDD drafts, part levels |
 | `src/funnel.mjs` | keeps the other ticket makers quiet while a pipeline goal is active |

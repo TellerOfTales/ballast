@@ -31,6 +31,7 @@ import * as focus from './focus.mjs';
 import * as pipeline from './pipeline.mjs';
 import * as play from './play.mjs';
 import * as roadmap from './roadmap.mjs';
+import * as lookdev from './lookdev.mjs';
 
 export const runtime = { baseUrl: '' }; // filled in by the server once it is listening
 const MCP_SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-server.mjs');
@@ -84,7 +85,7 @@ export const claimBatchFor = (agent) => {
   const base = getGame(agent.gameId)?.claimBatch || 1;
   return pace.accountPace(getAccount(agent.accountId)).expiring ? Math.min(5, base + 1) : base;
 };
-export const policyNoteFor = (agent) => away.note() + policy.promptNote(fxFor(agent), getAccount(agent.accountId)) + worksplit.agentNote(getGame(agent.gameId)) + gates.agentNote(getGame(agent.gameId)) + focus.agentNote(getGame(agent.gameId)) + pipeline.agentNote(getGame(agent.gameId));
+export const policyNoteFor = (agent) => away.note() + policy.promptNote(fxFor(agent), getAccount(agent.accountId)) + worksplit.agentNote(getGame(agent.gameId)) + gates.agentNote(getGame(agent.gameId)) + focus.agentNote(getGame(agent.gameId)) + pipeline.agentNote(getGame(agent.gameId)) + lookdev.agentNote(getGame(agent.gameId), heldTasks(agent.id).find(lookdev.isVisual), { local: false });
 
 // Highest utilization across the account's limit windows (session, weekly, per-model), 0..1.
 export function utilization(acct) {
@@ -178,7 +179,9 @@ export function publicState() {
     roadmaps: Object.fromEntries(db.games.filter((g) => g.roadmap).map((g) => [g.id, roadmap.publicRoadmap(g)])),
     focus: Object.fromEntries(db.games.filter((g) => g.focuses?.length).map((g) => [g.id, focus.publicFocus(g)])),
     levels: roadmap.LEVELS,
-    games: db.games,
+    // The look bible, its drafts and the kit; the games go without their version history.
+    looks: Object.fromEntries(db.games.filter((g) => g.look).map((g) => [g.id, lookdev.publicLook(g)])),
+    games: db.games.map(({ look, ...g }) => g),
     agents: db.agents.map((a) => {
       const r = R(a.id);
       return { ...a, status: agentStatus(a), queue: r.queue.length, waiting: waitReason(a), error: r.error, startedAt: r.child ? r.startedAt : a.cloud?.since || null, subagents: subagents.publicFor(a.id), subagentLimit: subagents.limitFor(getGame(a.gameId)), delegateLimit: delegates.limitFor(getGame(a.gameId)) };
@@ -1171,7 +1174,7 @@ function startTurn(agent, acct, item) {
   if (agent.sessionId && (agent.briefRevSeen || 0) < game.briefRev && game.brief?.trim()) prompt = P.briefUpdate(game.brief) + prompt;
   if (item.lost) prompt = P.sessionLost() + prompt;
   const fx = policy.effects(game, acct);
-  prompt = away.note() + policy.promptNote(fx, acct) + worksplit.agentNote(game) + gates.agentNote(game) + focus.agentNote(game) + pipeline.agentNote(game) + jungledocs.agentNote(game, { local: true }) + prompt;
+  prompt = away.note() + policy.promptNote(fx, acct) + worksplit.agentNote(game) + gates.agentNote(game) + focus.agentNote(game) + pipeline.agentNote(game) + lookdev.agentNote(game, heldTasks(agent.id).find(lookdev.isVisual), { local: true }) + jungledocs.agentNote(game, { local: true }) + prompt;
   agent.briefRevSeen = game.briefRev;
 
   const attachDir = attachmentsDir(game.id);
@@ -1657,7 +1660,7 @@ export async function agentApi(agentId, tool, args = {}) {
       // Working in a department means picking up that department's waiting notes too.
       const note = deptnotes.pickFor(agent, game, discipline);
       const refs = targets.forTask({ ...t, discipline }, game);
-      return `Claimed #${t.num}: ${t.title}${t.detail ? `\n${t.detail}` : ''}\n\n${P.reviewRuleLocal({ task: t, game, policy })}\n${P.checkLine(game)}${P.deliveryLine(nextDelivery(game))}${refs.length ? `\n\n${P.targetsLocal(targets.describe(refs, { local: true }))}` : ''}${note ? `\n\n${P.deptNoteLocal({ note, label: deptnotes.label(discipline), ref: deptnotes.ref(note), taskNum: t.num })}` : ''}`;
+      return `Claimed #${t.num}: ${t.title}${t.detail ? `\n${t.detail}` : ''}\n\n${P.reviewRuleLocal({ task: t, game, policy })}\n${P.checkLine(game)}${P.deliveryLine(nextDelivery(game))}${refs.length ? `\n\n${P.targetsLocal(targets.describe(refs, { local: true }))}` : ''}${lookdev.claimNote(game, t, { local: true })}${note ? `\n\n${P.deptNoteLocal({ note, label: deptnotes.label(discipline), ref: deptnotes.ref(note), taskNum: t.num })}` : ''}`;
     }
     case 'board_done': {
       const t = byNum(args.task_id);
