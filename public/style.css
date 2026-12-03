@@ -958,6 +958,8 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .gym-open code { white-space: normal; word-break: break-all; }
 .subj-card { margin-bottom: 10px; }
 .subj-card.approved { border-left: 3px solid var(--green); }
+.subj-card.min { padding-top: 8px; padding-bottom: 8px; margin-bottom: 6px; }
+.subj-sec.min .section-head { margin-bottom: 0; }
 .subj-round { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 .subj-round:not(.latest) { opacity: .85; }
 .subj-notes { font-size: 13px; margin-top: 4px; color: var(--muted); }

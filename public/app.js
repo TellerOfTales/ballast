@@ -2555,10 +2555,30 @@ function critiqueHtml(s, r, isLast) {
 
 const SUBJECT_KIND_LABELS = { character: 'Character', creature: 'Creature', level: 'Level', environment: 'Environment', prop: 'Prop', ui: 'UI', vfx: 'Effect', other: 'Other' };
 
+// Minimized subjects (and the whole section, keyed by game), remembered in this browser.
+const SUBJ_MIN = new Set((() => { try { return JSON.parse(load('subjMin') || '[]'); } catch { return []; } })());
+const subjMinToggle = (key) => { if (!SUBJ_MIN.delete(key)) SUBJ_MIN.add(key); store('subjMin', JSON.stringify([...SUBJ_MIN])); renderDept('art'); };
+
 function subjectsSection(g) {
   const list = g.subjects || [];
-  return `<section><div class="section-head"><h3>Subjects</h3><span class="hint">A character, level, prop or effect developed round by round: each round's captures side by side, your notes going into the next</span><button class="ghost small" data-act="subject-edit">+ Subject</button></div>
-    ${list.length ? list.map((s) => subjectCard(g, s)).join('') : '<p class="hint">None yet. Add one to iterate on it: give it a brief and pick reference targets, then start round 1.</p>'}</section>`;
+  const min = SUBJ_MIN.has(`sec-${g.id}`);
+  const waiting = list.filter((s) => subjectState(g, s).yours).length;
+  return `<section class="subj-sec${min ? ' min' : ''}"><div class="section-head"><h3>Subjects</h3>${min
+    ? `<span class="hint">${list.length} subject${list.length === 1 ? '' : 's'}${waiting ? ` · <b style="color:var(--accent)">${waiting} waiting for your notes</b>` : ''}</span>`
+    : '<span class="hint">A character, level, prop or effect developed round by round: each round\'s captures side by side, your notes going into the next</span><button class="ghost small" data-act="subject-edit">+ Subject</button>'}
+    <button class="ghost small" data-act="subj-min" data-key="sec-${g.id}" title="${min ? 'Show the subjects' : 'Fold the subjects away to their count'}">${min ? 'Show' : 'Minimize'}</button></div>
+    ${min ? '' : list.length ? list.map((s) => subjectCard(g, s)).join('') : '<p class="hint">None yet. Add one to iterate on it: give it a brief and pick reference targets, then start round 1.</p>'}</section>`;
+}
+
+// Where a subject stands, for its folded line: the latest round and whether it's waiting on you.
+function subjectState(g, s) {
+  const last = s.rounds?.at(-1);
+  const t = last && tasksOf(g.id).find((x) => x.id === last.taskId);
+  if (s.status === 'approved') return { text: `approved at round ${last?.n || 0}` };
+  if (s.status === 'paused') return { text: `paused at round ${last?.n || 0}` };
+  if (!last) return { text: 'not started', yours: true };
+  if (t && ['done', 'blocked'].includes(t.status)) return { text: `round ${last.n} is back: waiting for your notes`, yours: true };
+  return { text: `round ${last.n} in progress${t?.claimedBy && t.status === 'claimed' ? ` (${agentOf(t.claimedBy)?.name || 'an agent'})` : ''}` };
 }
 
 function subjectCard(g, s) {
@@ -2569,10 +2589,16 @@ function subjectCard(g, s) {
   const last = s.rounds?.at(-1);
   const lastTask = last && tasks.find((t) => t.id === last.taskId);
   const ready = !last || (lastTask && ['done', 'blocked'].includes(lastTask.status));
-  return `<div class="card subj-card${s.status === 'approved' ? ' approved' : ''}">
-    <div class="row" style="gap:8px;flex-wrap:wrap"><b class="grow" style="font-size:15px">${esc(s.name)}</b><span class="pill">${SUBJECT_KIND_LABELS[s.kind] || s.kind}</span>${f ? `<span class="pill">${esc(f.name)}</span>` : ''}
+  const min = SUBJ_MIN.has(s.id);
+  const head = `<div class="row" style="gap:8px;flex-wrap:wrap"><b class="grow" style="font-size:15px">${esc(s.name)}</b><span class="pill">${SUBJECT_KIND_LABELS[s.kind] || s.kind}</span>${f ? `<span class="pill">${esc(f.name)}</span>` : ''}
       ${s.status === 'approved' ? '<span class="pill success">approved</span>' : s.status === 'paused' ? '<span class="pill">paused</span>' : ''}
-      <button class="ghost small" data-act="subject-edit" data-id="${s.id}">Edit</button></div>
+      ${min ? '' : `<button class="ghost small" data-act="subject-edit" data-id="${s.id}">Edit</button>`}<button class="ghost small" data-act="subj-min" data-key="${s.id}" title="${min ? 'Show every round' : 'Fold this subject to one line'}">${min ? 'Show' : 'Minimize'}</button></div>`;
+  if (min) {
+    const st = subjectState(g, s);
+    return `<div class="card subj-card min${s.status === 'approved' ? ' approved' : ''}">${head}<div class="hint" style="margin:2px 0 0">${st.yours ? `<b style="color:var(--accent)">${esc(st.text)}</b>` : esc(st.text)}</div></div>`;
+  }
+  return `<div class="card subj-card${s.status === 'approved' ? ' approved' : ''}">
+    ${head}
     ${s.brief ? `<div class="fx-text">${esc(s.brief)}</div>` : ''}
     ${refs.length ? `<div class="caps" style="margin-top:6px">${refs.map(targetThumb).join('')}</div>` : ''}
     ${rounds.map((r, i) => { const t = tasks.find((x) => x.id === r.taskId); const caps = S.st.artifacts.filter((a) => a.taskId === r.taskId && ['image', 'video'].includes(a.kind)); return `<div class="subj-round${i === 0 ? ' latest' : ''}">
@@ -5908,6 +5934,7 @@ const ACTIONS = {
   'dept-mode': (d) => api('PATCH', `/api/games/${S.gameId}`, { review: { [d.d]: d.mode } }),
   'review-approve': async (d) => { const t = await api('POST', `/api/tasks/${d.id}/approve`); toast(`Approved #${t.num}`); },
   'review-changes': (d) => changesModal(d.id),
+  'subj-min': (d) => subjMinToggle(d.key),
   'settings-undo': async (d) => { await api('POST', `/api/games/${d.game}/settings-changes/${d.id}/undo`); toast('Undone. The agent is told.'); },
   'report-now': async () => { toast('Checking every account…'); await api('POST', '/api/usage/report'); },
   'targets-add': (d) => {
