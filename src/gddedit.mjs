@@ -122,42 +122,107 @@ const DRAFT_SCHEMA = {
   },
 };
 
+// How a GDD is written when AI agents build the game from it: every rule explicit, numbered and
+// checkable, so an agent working one ticket can build and verify it without asking anyone. Used for
+// every new system a draft adds, for "Rewrite for AI development", and for designs put into production.
+export const AI_FIRST = `The AI-first GDD format. AI agents build the game from this document one ticket at a time, without anyone to ask, so every rule is explicit, numbered and checkable.
+- A short human layer at the top, under one screen: the pitch, the fantasy, who it is for (the Bartle mix) and what it is not.
+- One section per system, headed "## System: <Name>". In it, in this order:
+  - Id: a stable kebab-case name (sys-…, mech-…, skill-…). Use it everywhere for this thing and never rename it.
+  - Purpose: the skill it trains (by skill id) and what the player feels, in one or two sentences.
+  - Rules: numbered (R1, R2…), one testable statement each. No "should feel", no "etc.", no "and so on".
+  - Numbers: a table of name | start value | unit | range | what it does. Every number the rules use is in it; a guess is marked (tune).
+  - States: each state, and each transition as from → to: trigger.
+  - Feedback: a table of event | what the player sees | what the player hears.
+  - Needs and feeds: the systems it can't work without, and the ones it drives, by id. These match the build order.
+  - Done at each level: L0 Greybox, L1 Functional, L2 Polished, L3 Ship, each as checks an agent can verify: an automated test, a gym check, or a capture (a screenshot or clip that shows a named thing).
+  - Scope: what to build at L0 (placeholders are fine) and what not to build yet.
+  - Gym, for each core mechanic: a page that loads straight into it, the tuning controls it exposes and the readouts it shows.
+- Skills: a table of skill id | name | trained by (mechanic ids) | taught where | practised where | mastered where.
+- Build order: the systems in the order to build them, each with what it needs first. The core loop comes first, at L0.
+- Content (levels, encounters, enemies, items, waves) as tables, one row each, with the ids of the systems each row exercises.
+- Open questions: each marked OPEN, with the default to build on until the director answers it.
+- Plain words, present tense. Every name exactly as defined: no synonyms.`;
+const jungleNote = (game) => (jungledocs.forRun(game).text ? '\nThis is a Jungle Engine game: name systems, settings and gyms the way the Jungle Engine docs below do (its packages, settings assets and services), and say which package each system belongs in.' : '');
+
+const REWRITE_SCHEMA = {
+  type: 'object',
+  required: ['summary', 'questions', 'text', 'dropped'],
+  properties: {
+    summary: { type: 'string', description: 'Two sentences: what the new document is, plainly.' },
+    questions: DRAFT_SCHEMA.properties.questions,
+    text: { type: 'string', description: 'The whole GDD as Markdown, in the AI-first format.' },
+    dropped: { type: 'array', maxItems: 12, items: { type: 'string' }, description: 'Anything in the old GDD the new one leaves out or changes in meaning, and why. Empty if nothing.' },
+  },
+};
+
+const turnsOf = (d) => d.turns.map((t) => `${t.role === 'director' ? 'Director' : 'You'}: ${t.text}`).join('\n\n');
+
 function draftPrompt(game, d) {
-  const turns = d.turns.map((t) => `${t.role === 'director' ? 'Director' : 'You'}: ${t.text}`).join('\n\n');
   return `${game.subdir ? `This game's own folder is ${game.subdir}/.\n\n` : ''}You help the director of "${game.name}" keep its game design document (GDD) true to what they want. The current GDD is version ${state(game).versions.at(-1)?.v}: ${currentFile(game)}. Read it in full, and read the code where it helps to know what exists.
 
 Turn the director's feedback into exact edits to the GDD. Keep the GDD's own structure, voice, terms and level of detail; change only what the feedback touches, plus anything elsewhere in the GDD that would otherwise contradict it (say so in why). Each edit: the section, the op, the exact passage as it stands now (for replace and delete, copied character for character so it can be found), and the new Markdown.
 
+When an edit adds a new system or mechanic (a new section), write that section in the AI-first format below, so agents can build it. Edits to text already there keep the GDD's own style.
+
 Ask clarifying questions only where the feedback leaves a real design choice open or contradicts the GDD, and a wrong guess would cost real rework. Still propose edits on your stated assumption, so the director can accept them if the assumption is right.
 
+${AI_FIRST}${jungleNote(game)}
+
 The conversation so far (newest last):
-${turns}${jungledocs.forRun(game).text}`;
+${turnsOf(d)}${jungledocs.forRun(game).text}`;
+}
+
+function rewritePrompt(game, d) {
+  const v = state(game).versions.at(-1)?.v;
+  return `${game.subdir ? `This game's own folder is ${game.subdir}/.\n\n` : ''}${v
+    ? `Rewrite the whole game design document (GDD) of "${game.name}" in the AI-first format below. The current GDD is version ${v}: ${currentFile(game)}. Read it in full, and the code where it helps to know what exists. Keep every design decision it makes. Don't invent new design: where it is vague, write the default you would build and list it under Open questions as OPEN. Its own names stay; give each one a stable id.`
+    : `Write the first game design document (GDD) of "${game.name}" in the AI-first format below, from what the director gives you in the conversation. Read the code, if there is any, to see what exists. Keep every decision the director made. Don't invent new design: where something is undecided, write the default you would build and list it under Open questions as OPEN.`}
+Where the director's input leaves a real choice open and a wrong guess would cost real rework, ask (questions), and still write the document on your stated assumption.
+
+${AI_FIRST}${jungleNote(game)}
+
+The conversation so far (newest last):
+${turnsOf(d)}${jungledocs.forRun(game).text}`;
 }
 
 async function runDraft(game, d) {
   const acct = must(account(), 'No logged-in account has usage free right now.');
+  const whole = d.mode === 'rewrite';
   const { result } = await claude.runQuick({
     account: acct,
     cwd: game.repoPath || dirOf(game),
-    args: ['--model', d.model || db.settings.gddModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', dirOf(game), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(DRAFT_SCHEMA)],
-    prompt: draftPrompt(game, d),
+    args: ['--model', d.model || db.settings.gddModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', dirOf(game), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(whole ? REWRITE_SCHEMA : DRAFT_SCHEMA)],
+    // A whole document is long: give the answer room.
+    ...(whole ? { env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '64000' } } : {}),
+    prompt: whole ? rewritePrompt(game, d) : draftPrompt(game, d),
   });
   if (result) recordUsage({ account: acct, gameId: game.id, kind: 'gdd-draft', result });
   const out = must(result?.structured_output, clip(result?.result, 300) || 'No draft came back.');
   const text = currentText(game);
   d.summary = clip(out.summary, 600);
   d.questions = (out.questions || []).map((q) => ({ id: String(q.id || uid('q')).slice(0, 20), question: clip(q.question, 500), why: clip(q.why, 300), options: (q.options || []).map((o) => clip(o, 200)).slice(0, 4), assumption: clip(q.assumption, 300), answer: '' }));
-  d.edits = (out.edits || []).map((e) => ({ id: uid('e'), section: clip(e.section, 120), op: e.op, find: String(e.find || ''), after: String(e.after || ''), text: String(e.text || ''), why: clip(e.why, 400), take: true, found: e.op === 'insert' ? !e.after || text.includes(e.after) : text.includes(e.find || '\u0000') }));
-  d.turns.push({ role: 'claude', text: `${d.summary}${d.questions.length ? `\nQuestions: ${d.questions.map((q) => q.question).join(' | ')}` : ''}\nEdits: ${d.edits.map((e) => `${e.op} in ${e.section}`).join('; ')}`, at: Date.now() });
+  if (whole) {
+    must(String(out.text || '').trim(), 'The new GDD came back empty.');
+    d.dropped = (out.dropped || []).map((x) => clip(x, 400)).slice(0, 12);
+    d.edits = [{ id: uid('e'), section: text ? 'The whole GDD' : 'The first GDD', op: 'rewrite', find: '', after: '', text: String(out.text).trim(), why: d.summary, take: true, found: true }];
+  } else {
+    d.edits = (out.edits || []).map((e) => ({ id: uid('e'), section: clip(e.section, 120), op: e.op, find: String(e.find || ''), after: String(e.after || ''), text: String(e.text || ''), why: clip(e.why, 400), take: true, found: e.op === 'insert' ? !e.after || text.includes(e.after) : text.includes(e.find || '\u0000') }));
+  }
+  d.turns.push({ role: 'claude', text: `${d.summary}${d.questions.length ? `\nQuestions: ${d.questions.map((q) => q.question).join(' | ')}` : ''}\n${whole ? `Wrote the whole document (${d.edits[0].text.split(/\s+/).length} words).${d.dropped.length ? ` Left out: ${d.dropped.join(' | ')}` : ''}` : `Edits: ${d.edits.map((e) => `${e.op} in ${e.section}`).join('; ')}`}`, at: Date.now() });
   d.status = 'review';
-  d.atVersion = state(game).versions.at(-1)?.v;
+  d.atVersion = state(game).versions.at(-1)?.v || 0;
 }
 
-export function draft(gameId, { feedback, model = '', from = null } = {}) {
+// mode 'edit' (the default): exact edits to the current version. mode 'rewrite': the whole GDD in the
+// AI-first format, either the current one rewritten or, for a game with no GDD yet, the first one.
+export function draft(gameId, { feedback, model = '', from = null, mode = 'edit', title = '' } = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
-  must(state(game).versions.length, 'Import the GDD first (GDD tab).');
-  feedback = must(String(feedback || '').trim(), 'Write your feedback first.').slice(0, 8000);
-  const d = { id: uid('gd'), feedback, from, model, status: 'thinking', createdAt: Date.now(), turns: [{ role: 'director', text: feedback, at: Date.now() }], questions: [], edits: [] };
+  mode = mode === 'rewrite' ? 'rewrite' : 'edit';
+  if (mode === 'edit') must(state(game).versions.length, 'Import the GDD first (GDD tab).');
+  if (mode === 'rewrite' && !String(feedback || '').trim()) feedback = 'Rewrite the GDD for AI development.';
+  feedback = must(String(feedback || '').trim(), 'Write your feedback first.').slice(0, mode === 'rewrite' ? 60000 : 8000);
+  const d = { id: uid('gd'), feedback, title: clip(title, 160), from, model, mode, status: 'thinking', createdAt: Date.now(), turns: [{ role: 'director', text: feedback, at: Date.now() }], questions: [], edits: [] };
   state(game).drafts.unshift(d);
   state(game).drafts = state(game).drafts.slice(0, 40);
   work(game, d, () => runDraft(game, d));
@@ -215,7 +280,12 @@ export function accept(gameId, draftId) {
   must(d.status === 'review', 'This draft is not ready to accept.');
   const chosen = d.edits.filter((e) => e.take);
   must(chosen.length, 'Pick at least one edit.');
-  const { text, done, missed } = apply(currentText(game), chosen);
+  let text, done, missed;
+  if (d.mode === 'rewrite') {
+    // A whole document replaces the version it was written from; a newer version would be lost.
+    must((state(game).versions.at(-1)?.v || 0) === (d.atVersion || 0), 'The GDD has a newer version than this rewrite was written from. Ask for a revision so it includes it.');
+    ({ text, done, missed } = { text: chosen[0].text, done: chosen, missed: [] });
+  } else ({ text, done, missed } = apply(currentText(game), chosen));
   must(done.length, 'None of the chosen edits matched the current GDD. Ask for a revision.');
   const v = saveVersion(game, text, { summary: d.summary, by: orch.directorName(), draftId: d.id });
   Object.assign(d, { status: 'accepted', acceptedAt: Date.now(), version: v, applied: done.map((e) => e.id), missed: missed.map((e) => e.id) });
@@ -240,7 +310,11 @@ async function writeBack(game, d, edits, src, v) {
       connectors: true,
       args: ['--model', 'sonnet', '--tools', '', '--permission-mode', 'dontAsk', '--allowedTools', `${DOCS}read`, `${DOCS}update`, `${DOCS}guide`, '--max-turns', '60', '--json-schema', JSON.stringify({ type: 'object', required: ['applied', 'failed'], properties: { applied: { type: 'array', items: { type: 'integer' } }, failed: { type: 'array', items: { type: 'object', required: ['n', 'why'], properties: { n: { type: 'integer' }, why: { type: 'string' } } } } } })],
       env: { MAX_MCP_OUTPUT_TOKENS: '80000' },
-      prompt: `Apply these approved edits to the director's Claude Docs document ${src.artifact.url}, and nothing else. Read guide topic.editing first, then read the doc for its tabs and each tab you change. Each edit names its tab or heading; replace the passage quoted under "now" with the new Markdown, delete it, or insert the new Markdown after the quoted line. Keep everything else exactly as it is. Don't touch other docs. Report which edits you applied (by number) and which failed and why.
+      prompt: d.mode === 'rewrite'
+        ? `The director approved a new version of the game design document. Put it into their Claude Docs document ${src.artifact.url} in place of what is there now, and touch no other doc. Read guide topic.editing and topic.tabs first, then read the doc for its tabs. Replace the content with the Markdown below exactly as written. If the doc has tabs, give each top-level part of the Markdown (the "## " headings) a tab, reusing the existing tabs where the names match and emptying tabs the new version no longer has; otherwise put it all in the one tab. Report applied [1] when it is all in, or failed with n 1 and why.
+
+${edits[0].text}`
+        : `Apply these approved edits to the director's Claude Docs document ${src.artifact.url}, and nothing else. Read guide topic.editing first, then read the doc for its tabs and each tab you change. Each edit names its tab or heading; replace the passage quoted under "now" with the new Markdown, delete it, or insert the new Markdown after the quoted line. Keep everything else exactly as it is. Don't touch other docs. Report which edits you applied (by number) and which failed and why.
 
 ${edits.map((e, i) => `Edit ${i + 1} (${e.op}) in "${e.section}":${e.op === 'insert' ? `\nafter: ${e.after || '(end of the tab)'}` : `\nnow:\n${e.find}`}${e.op === 'delete' ? '' : `\nnew:\n${e.text}`}`).join('\n\n---\n\n')}`,
     });
@@ -255,9 +329,12 @@ ${edits.map((e, i) => `Edit ${i + 1} (${e.op}) in "${e.section}":${e.op === 'ins
   if (src.kind === 'artifact') { d.writeBack = { kind: 'artifact', status: 'skipped' }; return; }
   // Repo: an agent commits the change (cloud agents work on GitHub, not this PC's files).
   const file = src.kind === 'repo' ? src.files[0] : `${game.subdir ? `${game.subdir}/` : ''}gdd/GDD.md`;
+  const whole = edits[0].text;
   const t = orch.addTask(game.id, {
     title: `[docs] Update the GDD to v${v}`,
-    detail: `The director approved changes to the game design document (Ballast GDD v${v}): ${d.summary}\n\nApply exactly these edits to ${file}${src.kind === 'repo' && src.files.length > 1 ? ` (or whichever of ${src.files.join(', ')} holds each section)` : ' (create it if it doesn\'t exist; for a new file write the whole GDD below)'}, commit and merge them, and change nothing else:\n\n${edits.map((e, i) => `Edit ${i + 1} (${e.op}) in "${e.section}":${e.op === 'insert' ? `\nafter: ${e.after || '(end)'}` : `\nnow:\n${e.find}`}${e.op === 'delete' ? '' : `\nnew:\n${e.text}`}`).join('\n\n---\n\n').slice(0, 30000)}${src.kind === 'ballast' && !state(game).committedOnce ? `\n\nThe whole GDD (v${v}), for a new file:\n\n${currentText(game).slice(0, 60000)}` : ''}`,
+    detail: d.mode === 'rewrite'
+      ? `The director approved a new version of the game design document (Ballast GDD v${v}): ${d.summary}\n\nReplace the whole of ${file} (create it if it doesn't exist) with the text below, exactly as written, then commit and merge it.${src.kind === 'repo' && src.files.length > 1 ? ` It replaces ${src.files.slice(1).join(', ')} too: put one line at the top of each saying it is replaced by ${file}, and change nothing else in them.` : ''} Change nothing else.${whole.length > 90000 ? ` The text is cut at 90,000 characters here; the rest is in Ballast (GDD tab, Download v${v}).` : ''}\n\n${whole.slice(0, 90000)}`
+      : `The director approved changes to the game design document (Ballast GDD v${v}): ${d.summary}\n\nApply exactly these edits to ${file}${src.kind === 'repo' && src.files.length > 1 ? ` (or whichever of ${src.files.join(', ')} holds each section)` : ' (create it if it doesn\'t exist; for a new file write the whole GDD below)'}, commit and merge them, and change nothing else:\n\n${edits.map((e, i) => `Edit ${i + 1} (${e.op}) in "${e.section}":${e.op === 'insert' ? `\nafter: ${e.after || '(end)'}` : `\nnow:\n${e.find}`}${e.op === 'delete' ? '' : `\nnew:\n${e.text}`}`).join('\n\n---\n\n').slice(0, 30000)}${src.kind === 'ballast' && !state(game).committedOnce ? `\n\nThe whole GDD (v${v}), for a new file:\n\n${currentText(game).slice(0, 60000)}` : ''}`,
     createdBy: 'GDD',
   });
   Object.assign(t, { priority: 3 });

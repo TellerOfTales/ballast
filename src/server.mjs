@@ -394,6 +394,14 @@ route('POST', '/api/designs/:id/messages/:msg/apply', (p, body) => design.applyC
 route('GET', '/api/designs/:id/markdown', (p) => ({ markdown: design.markdown(design.publicDesign(p.id)) }));
 route('GET', '/api/designs/:id/brief', (p) => design.brief(p.id));
 route('POST', '/api/designs/:id/gdd', (p) => design.toGdd(p.id));
+route('POST', '/api/designs/:id/production', (p, body = {}) => {
+  const step = body?.step;
+  if (step === 'check') return design.productionCheck(p.id);
+  if (step === 'draft') return design.productionDraft(p.id, { override: !!body.override, mode: body.mode === 'rewrite' ? 'rewrite' : 'add' });
+  if (step === 'continue') return design.productionContinue(p.id);
+  if (step === 'reset') return design.productionReset(p.id);
+  throw Object.assign(new Error('Unknown step'), { status: 400 });
+});
 route('POST', '/api/games/:id/daily-report', (p) => daily.writeReport(p.id));
 route('POST', '/api/daily-report', () => daily.writeAll());
 route('PATCH', '/api/director', (_, body) => daily.configure(body));
@@ -597,6 +605,7 @@ server.listen(PORT, HOST, async () => {
   focus.init();
   workbench.init();
   gddedit.init();
+  design.initProduction();
   devpipe.init();
   gddtree.init();
   lookdev.init();

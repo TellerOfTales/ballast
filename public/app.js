@@ -2665,7 +2665,8 @@ function renderGdd(fresh = false) {
     <div class="row pf-top"><h2 class="grow" style="margin:0">GDD</h2>
       ${v ? `<span class="hint" style="margin:0">v${v.v} · ${esc(ago(v.at))} · ${v.words.toLocaleString()} words</span><button class="ghost small" data-act="gdd-download">Download v${v.v}</button>` : ''}
       <button class="ghost small" data-act="gdd-import"${v ? ' title="Make a new version from where the GDD lives now"' : ''}>${v ? 'Import again' : 'Import the GDD'}</button>
-      <button class="ghost small" data-act="gdd-paste">Paste or upload</button></div>
+      <button class="ghost small" data-act="gdd-paste">Paste or upload</button>
+      ${v ? '<button class="ghost small" data-act="gdd-rewrite" title="A draft of the whole GDD rewritten so AI agents can build from it: numbered rules, numbers, done checks per level, build order. You review it before anything changes.">Rewrite for AI development</button>' : ''}</div>
     <p class="hint">Lives in: ${esc(d.source.label)}. Write feedback on the design below. Claude drafts the exact edits and asks you about anything it can't decide well; you pick what to keep, and accepting saves the next version, writes it back there, and updates the board.</p>
     ${!v ? `<div class="card"><p style="margin:0">No GDD in Ballast yet. <b>Import the GDD</b> takes it from ${esc(d.source.kind === 'ballast' ? 'the repo or claude.ai' : d.source.label)}; <b>Paste or upload</b> takes Markdown or text.</p></div>` : `
     <form class="card gdd-ask" id="gdd-ask">
@@ -2682,7 +2683,7 @@ function gddDraftCard(x) {
   const wb = x.writeBack;
   const taken = (x.edits || []).filter((e) => e.take).length;
   return `<div class="card gdd-draft${x.status === 'review' ? ' open' : ''}" data-draft="${x.id}">
-    <div class="row" style="gap:8px"><b class="grow">${esc(gddClip(x.feedback, 160))}</b>${x.from ? `<span class="hint" style="margin:0">from ${esc(x.from)}</span>` : ''}${pill}<span class="hint" style="margin:0">${esc(ago(x.createdAt))}</span>
+    <div class="row" style="gap:8px"><b class="grow">${esc(gddClip(x.title || x.feedback, 160))}</b>${x.from ? `<span class="hint" style="margin:0">from ${esc(x.from)}</span>` : ''}${pill}<span class="hint" style="margin:0">${esc(ago(x.createdAt))}</span>
       ${x.status !== 'accepted' && x.status !== 'thinking' ? `<a href="#" class="lp-x" data-act="gdd-discard" data-id="${x.id}" title="Discard this draft">✕</a>` : ''}</div>
     ${x.status === 'thinking' ? '<p class="hint" style="margin:6px 0 0">Reading the GDD and the code…</p>' : ''}
     ${x.status === 'error' ? `<p style="color:var(--red);margin:6px 0 0">${esc(x.error || '')}</p>` : ''}
@@ -2691,14 +2692,16 @@ function gddDraftCard(x) {
       ${x.questions.length ? `<div class="gdd-qs"><b>Questions</b>${x.questions.map((q) => `<div class="gdd-q"><div>${esc(q.question)}</div><div class="hint" style="margin:2px 0">${esc(q.why)}${q.assumption ? ` · Assumed for now: ${esc(q.assumption)}` : ''}</div>
           ${q.options?.length ? `<div class="chip-row">${q.options.map((o) => `<button type="button" class="chip-btn" data-gdd-opt="${esc(q.id)}" data-val="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
           <input data-gdd-answer="${esc(q.id)}" value="${esc(q.answer || '')}" placeholder="Your answer"></div>`).join('')}</div>` : ''}
-      <div class="gdd-edits">${x.edits.map((e, i) => `<div class="gdd-edit${e.take ? '' : ' off'}">
+      ${x.mode === 'rewrite' ? `${x.dropped?.length ? `<div class="gdd-qs"><b>Left out or changed from the old GDD</b><ul style="margin:4px 0 0">${x.dropped.map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>` : ''}
+      <details class="gdd-edit" open><summary><b>${esc(x.edits[0]?.section || 'The whole GDD')}</b> <span class="hint" style="display:inline;margin:0">${(x.edits[0]?.text || '').split(/\s+/).length.toLocaleString()} words, in the AI-first format</span></summary><div class="md gdd-read gdd-whole">${md(x.edits[0]?.text || '')}</div></details>` : ''}
+      <div class="gdd-edits"${x.mode === 'rewrite' ? ' hidden' : ''}>${x.edits.map((e, i) => `<div class="gdd-edit${e.take ? '' : ' off'}">
         <label class="check" style="margin:0"><input type="checkbox" data-gdd-take="${e.id}"${e.take ? ' checked' : ''}><span><b>${i + 1}. ${esc(e.section)}</b> <span class="pill">${e.op}</span>${e.found ? '' : ' <span class="pill error" title="The quoted passage isn\'t in the current GDD; accepting would skip it. Ask for a revision.">not found</span>'}</span></label>
         <div class="hint" style="margin:2px 0 4px">${esc(e.why)}</div>
         ${e.op !== 'insert' && e.find ? `<pre class="gdd-before">${esc(e.find.slice(0, 3000))}</pre>` : e.after ? `<div class="hint" style="margin:0">After: ${esc(gddClip(e.after, 160))}</div>` : ''}
         ${e.op !== 'delete' ? `<pre class="gdd-after">${esc(e.text.slice(0, 4000))}</pre>` : ''}</div>`).join('') || '<p class="hint">No edits proposed: answer the questions first.</p>'}</div>
       <form class="gdd-reply" data-gdd-reply="${x.id}"><textarea name="text" rows="2" placeholder="${x.questions.length ? 'Anything to add with your answers…' : 'Ask for a revision: what to change in these edits…'}"></textarea>
         <div class="row" style="gap:6px;margin-top:6px"><button class="ghost small">${x.questions.length ? 'Send answers and revise' : 'Revise'}</button><span class="grow"></span>
-          <button type="button" class="primary small" data-act="gdd-accept" data-id="${x.id}"${taken ? '' : ' disabled'}>Accept ${taken} edit${taken === 1 ? '' : 's'} → new version</button></div></form>` : ''}
+          <button type="button" class="primary small" data-act="gdd-accept" data-id="${x.id}"${x.mode === 'rewrite' ? ' data-whole="1"' : ''}${taken ? '' : ' disabled'}>${x.mode === 'rewrite' ? 'Accept → new version' : `Accept ${taken} edit${taken === 1 ? '' : 's'} → new version`}</button></div></form>` : ''}
     ${x.status === 'accepted' ? `<p class="hint" style="margin:4px 0 0">${x.missed?.length ? `${x.missed.length} edit(s) didn't match the text and were left out. ` : ''}${!wb ? '' : wb.kind === 'docs' ? (wb.status === 'running' ? 'Writing it to the Claude Docs doc…' : wb.status === 'done' ? `Written to the Claude Docs doc (${wb.applied} edits).` : `Claude Docs: ${esc(wb.status)}${wb.failed?.length ? `: ${esc(wb.failed.join('; '))}` : wb.error ? `: ${esc(wb.error)}` : ''}`) : wb.kind === 'artifact' ? 'The claude.ai page is read only: update it by hand, or move the GDD to Claude Docs.' : wb.ticket ? `Ticket #${wb.ticket} commits it to the repo.` : ''} The board is being re-checked against it.</p>` : ''}
   </div>`;
 }
@@ -5931,7 +5934,21 @@ const ACTIONS = {
   'gdd-paste': () => gddPasteModal(),
   'gdd-download': () => { const d = GDDV.data[S.gameId]; const v = d?.versions?.[0]; if (!d?.current) return; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([d.current], { type: 'text/markdown' })); a.download = `${(game().slug || 'gdd')}-gdd-v${v.v}.md`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
   'gdd-discard': (d) => api('PATCH', `/api/games/${S.gameId}/gdd/drafts/${d.id}`, { discard: true }),
-  'gdd-accept': (d) => confirmModal('Accept these edits?', 'They are saved as the next GDD version and written back where the GDD lives; then the board is re-checked against it.', 'Accept', async () => { await api('POST', `/api/games/${S.gameId}/gdd/drafts/${d.id}/accept`); toast('Saved. Writing it back and updating the board…'); }),
+  'gdd-rewrite': () => {
+    const g = game();
+    modal({
+      title: 'Rewrite for AI development',
+      body: `<p style="margin-top:0">Claude rewrites the whole GDD so AI agents can build from it without guessing: a section per system with numbered rules, a table of numbers, states, what the player sees and hears, done checks for each level, a build order and gyms. It keeps every design decision; where the GDD is vague it writes a default and marks it as an open question.</p>
+        <p class="hint">It becomes a draft here. Nothing changes until you accept it, and accepting replaces the whole text where the GDD lives.</p>
+        <textarea name="text" rows="3" style="width:100%" placeholder="Anything to keep in mind (optional), e.g. keep the lore section as it is"></textarea>`,
+      actions: [{ label: 'Cancel' }, { label: 'Draft the rewrite', kind: 'primary', onClick: async (root) => {
+        const note = $('[name=text]', root).value.trim();
+        await api('POST', `/api/games/${g.id}/gdd/drafts`, { mode: 'rewrite', model: 'opus', title: 'Rewrite for AI development', feedback: `Rewrite the GDD for AI development.${note ? `\n${note}` : ''}` });
+        toast('Rewriting the GDD (several minutes). The draft shows here.');
+      } }],
+    });
+  },
+  'gdd-accept': (d) => d.whole ? confirmModal('Accept the new GDD?', 'It replaces the whole GDD: saved as the next version and written back where the GDD lives; then the board is re-checked against it.', 'Accept', async () => { await api('POST', `/api/games/${S.gameId}/gdd/drafts/${d.id}/accept`); toast('Saved. Writing it back and updating the board…'); }) : confirmModal('Accept these edits?', 'They are saved as the next GDD version and written back where the GDD lives; then the board is re-checked against it.', 'Accept', async () => { await api('POST', `/api/games/${S.gameId}/gdd/drafts/${d.id}/accept`); toast('Saved. Writing it back and updating the board…'); }),
   'gym-ask': (d) => gymAskModal(d.section, d.gym || null),
   'gym-remove': (d) => confirmModal('Forget this gym?', 'Ballast stops showing it. The gym\'s code stays in the game.', 'Forget', () => api('DELETE', `/api/games/${S.gameId}/gyms/${d.id}`)),
   'gym-copy': (d) => { const gym = (game().gyms || []).find((x) => x.id === d.id); copyText(gym?.open || '', 'How to open the gym'); },

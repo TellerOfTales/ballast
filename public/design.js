@@ -132,7 +132,8 @@ function dzRenderTop(d) {
     <label class="dz-ctl"><span>Model</span><select class="mini" data-dz-field="meta||model">${[['', `Default (${d.defaultModel})`], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['fable', 'Fable']].map(([k, v]) => `<option value="${k}"${k === (d.model || '') ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
     <span class="spacer"></span>
     <button class="ghost small" data-act="dz-undo"${d.undo ? ` title="Undo: ${esc(d.undo)}"` : ' disabled'}>Undo</button>
-    ${d.gameId ? `<button class="primary small" data-act="dz-gdd" title="${d.game?.hasGdd ? `Turns the design into a GDD draft for ${esc(d.game.name)}: you review and accept it on the GDD tab as usual.` : 'Becomes the first version of the GDD in Ballast.'}">Send to the GDD</button>` : '<button class="primary small" data-act="dz-make-game" title="Opens New game with the name and a brief written from this design">Make it a game</button>'}
+    <button class="primary small" data-act="dz-prod" title="Check the design is ready, write the game's GDD for AI development, then set up the roadmap and a first goal">${d.production ? 'Production' : 'Put into production'}</button>
+    ${d.gameId ? `<button class="ghost small" data-act="dz-gdd" title="${d.game?.hasGdd ? `Turns the design into a GDD draft for ${esc(d.game.name)}: you review and accept it on the GDD tab as usual.` : 'Becomes the first version of the GDD in Ballast.'}">Send to the GDD</button>` : '<button class="primary small" data-act="dz-make-game" title="Opens New game with the name and a brief written from this design">Make it a game</button>'}
     <button class="ghost small" data-act="dz-copy">Copy as Markdown</button>
     <button class="ghost small" data-act="dz-download">Download</button>
     <button class="icon-btn" data-act="dz-delete" title="Delete this design">🗑</button>`;
@@ -306,6 +307,64 @@ function dzPitch(d) {
     <label class="field"><span>Constraints</span><textarea rows="3" data-dz-field="pitch||constraints" placeholder="Platform, session length, solo or multiplayer, scope">${esc(d.pitch.constraints)}</textarea></label></div>`);
 }
 
+// ---------------------------------------------------------------------------
+// Production: readiness check → the AI-first GDD (reviewed on the GDD tab) → roadmap, tree, first goal
+
+const DZ_SEV = { blocker: ['error', 'Blocker'], risk: ['warn', 'Risk'], note: ['', 'Note'] };
+const DZ_STEP = { pending: ['', 'waiting'], running: ['running', 'working…'], done: ['success', 'done'], skipped: ['', 'skipped'], error: ['error', 'failed'] };
+
+function dzProduction(d) {
+  const p = d.production;
+  if (!p) return '';
+  const c = p.check || {};
+  const cl = c.claude || {};
+  const gd = p.draft;
+  const stage = p.stage;
+  const n = (k) => `<span class="dz-pnum${k}">`;
+  const checkDone = stage !== 'checking';
+  const past = !['checking', 'checked'].includes(stage);
+  // 1. Ready?
+  const one = `<div class="dz-pstage${past ? ' past' : ''}">
+    <div class="row">${n(past ? ' ok' : '')}1</span><b class="grow">Is it ready to build?</b>${past ? `<span class="pill${p.serious ? ' warn' : ' success'}">${p.override ? 'went ahead anyway' : 'checked'}</span>` : checkDone ? `<button class="ghost small" data-act="dz-prod-step" data-step="check"${d.prodBusy ? ' disabled' : ''}>Check again</button>` : '<span class="pill running">checking…</span>'}</div>
+    ${past ? '<details><summary class="hint" style="margin:4px 0 0;cursor:pointer">What the check found</summary>' : ''}
+    ${c.ballast?.length ? `<div class="dz-pitems"><div class="hint" style="margin:0">Gaps Ballast found in the design:</div>${c.ballast.map((x) => `<div class="dz-pitem"><span class="pill error">Gap</span> ${esc(x.text)}</div>`).join('')}</div>` : checkDone ? '<p class="hint" style="margin:4px 0">Ballast found no gaps in the design.</p>' : ''}
+    ${cl.status === 'thinking' ? '<p class="hint" style="margin:4px 0">Claude is reading the design for what agents would have to guess at…</p>' : ''}
+    ${cl.status === 'error' ? `<p style="color:var(--red);margin:4px 0">Claude's check failed: ${esc(cl.error || '')}</p>` : ''}
+    ${cl.status === 'done' ? `<p style="margin:6px 0">${esc(cl.verdict)}</p>${cl.items.length ? `<div class="dz-pitems">${cl.items.map((x) => `<div class="dz-pitem"><span class="pill ${DZ_SEV[x.severity][0]}">${DZ_SEV[x.severity][1]}</span> ${esc(x.text)}${x.fix ? `<div class="hint" style="margin:2px 0 0">${esc(x.fix)}</div>` : ''}</div>`).join('')}</div>` : ''}` : ''}
+    ${past ? '</details>' : ''}
+    ${stage === 'checked' ? (d.gameId ? `<div class="row dz-pgo">
+        ${d.game?.hasGdd ? `<select class="mini" data-dz-pmode title="What happens to ${esc(d.game.name)}'s GDD"><option value="add">Add the design's systems to the GDD</option><option value="rewrite">Rewrite the whole GDD with the design in it</option></select>` : `<span class="hint grow" style="margin:0">${esc(d.game?.name || 'The game')} has no GDD yet: this writes its first one.</span>`}
+        <span class="grow"></span>
+        ${p.serious ? `<span class="hint" style="margin:0;color:var(--red)">${p.serious} serious gap${p.serious > 1 ? 's' : ''}</span><button class="ghost small" data-act="dz-prod-draft" data-override="1">Write the GDD anyway</button>` : `<button class="primary small" data-act="dz-prod-draft"${cl.status === 'thinking' ? ' disabled' : ''}>Write the AI-first GDD</button>`}</div>`
+      : `<div class="row dz-pgo"><span class="hint grow" style="margin:0">Production needs a game to build: make one from this design first.</span><button class="primary small" data-act="dz-make-game">Make it a game</button></div>`) : ''}
+  </div>`;
+  if (!past) return dzSec('production', 'Production', '', `${one}<div class="row" style="margin-top:6px"><span class="grow"></span><a href="#" class="hint" data-act="dz-prod-step" data-step="reset">Close</a></div>`);
+  // 2. The GDD, reviewed on the GDD tab.
+  const gameName = esc(d.game?.name || 'the game');
+  const accepted = gd?.status === 'accepted';
+  const two = `<div class="dz-pstage${accepted ? ' past' : ''}">
+    <div class="row">${n(accepted ? ' ok' : '')}2</span><b class="grow">The GDD, written for AI development</b>
+      ${{ drafting: '<span class="pill running">writing…</span>', review: '<span class="pill warn">your call</span>', accepted: `<span class="pill success">saved as v${gd?.version}</span>`, discarded: '<span class="pill">discarded</span>', 'draft-error': '<span class="pill error">failed</span>' }[stage] || (accepted ? `<span class="pill success">saved as v${gd.version}</span>` : '')}</div>
+    ${stage === 'drafting' ? `<p class="hint" style="margin:4px 0">Opus is writing it from the design and your conversation (${p.mode === 'rewrite' ? 'the whole document' : 'the design\'s systems'}): every system with numbered rules, its numbers, states, feedback, done checks per level, build order and gyms. This takes several minutes.</p>` : ''}
+    ${gd?.summary && stage !== 'drafting' ? `<p style="margin:4px 0">${esc(gd.summary)}</p>` : ''}
+    ${stage === 'review' ? `<div class="row dz-pgo"><span class="hint grow" style="margin:0">Read it and accept it on ${gameName}'s GDD tab${gd.questions ? `; Claude asks ${gd.questions} question${gd.questions > 1 ? 's' : ''} there` : ''}. Accepting saves it as the next version and writes it back where the GDD lives.</span><button class="primary small" data-act="dz-goto" data-tab="doc">Review the GDD</button></div>` : ''}
+    ${stage === 'draft-error' ? `<p style="color:var(--red);margin:4px 0">${esc(gd?.error || '')}</p><div class="row dz-pgo"><span class="grow"></span><button class="ghost small" data-act="dz-prod-step" data-step="reset">Start again</button></div>` : ''}
+    ${stage === 'discarded' ? '<div class="row dz-pgo"><span class="hint grow" style="margin:0">The draft was discarded on the GDD tab.</span><button class="ghost small" data-act="dz-prod-step" data-step="reset">Start again</button></div>' : ''}
+  </div>`;
+  // 3. After the director accepts: roadmap, tree, a suggested first goal.
+  const steps = [['roadmap', 'Roadmap: sections by system, milestones from First playable', 'roadmap'], ['tree', 'GDD tree: each section split into the parts you build and judge', 'tree'], ['suggest', 'Pipeline: a suggested first gameplay goal, the core loop at L0', 'pipeline']];
+  const after = ['setting-up', 'done', 'error'].includes(stage) || accepted;
+  const three = `<div class="dz-pstage${stage === 'done' ? ' past' : ''}${after ? '' : ' later'}">
+    <div class="row">${n(stage === 'done' ? ' ok' : '')}3</span><b class="grow">Set up production</b>${stage === 'done' ? '<span class="pill success">ready</span>' : ''}</div>
+    ${steps.map(([k, label, tab]) => { const s = p.steps?.[k]; const [cls, word] = DZ_STEP[s?.status || 'pending']; return `<div class="dz-pitem row"><span class="grow">${esc(label)}${s?.note ? `<div class="hint" style="margin:2px 0 0">${esc(s.note)}</div>` : ''}</span><span class="pill ${cls}">${word}</span>${s?.status === 'done' ? `<button class="ghost small" data-act="dz-goto" data-tab="${tab}">Open</button>` : ''}</div>`; }).join('')}
+    ${stage === 'error' ? `<p style="color:var(--red);margin:4px 0">${esc(p.error || '')}</p><div class="row dz-pgo"><span class="grow"></span><button class="ghost small" data-act="dz-prod-step" data-step="continue"${d.prodBusy ? ' disabled' : ''}>Continue</button></div>` : ''}
+    ${stage === 'accepted' && !d.prodBusy ? '<div class="row dz-pgo"><span class="hint grow" style="margin:0">The GDD is accepted but the set-up hasn\'t run.</span><button class="primary small" data-act="dz-prod-step" data-step="continue">Set it up</button></div>' : ''}
+    <p class="hint" style="margin:6px 0 0">${stage === 'done' ? `Nothing builds yet${p.steps?.suggest?.status === 'done' ? ': set the suggested goal on the Pipeline tab when you are ready' : ''} (autopilot is left as it was).` : 'Starts when you accept the GDD. Nothing builds on its own: the first goal is only a suggestion until you set it.'}</p>
+  </div>`;
+  const again = stage !== 'setting-up' && !d.prodBusy ? `<div class="row" style="margin-top:2px"><span class="grow"></span><a href="#" class="hint" data-act="dz-prod-step" data-step="reset" title="Clear this and check the design again (the GDD draft and what was set up stay as they are)">Start again</a></div>` : '';
+  return dzSec('production', 'Production', '', `${one}${two}${three}${again}`);
+}
+
 function dzRenderDoc(d) {
   const el = $('#dz-doc');
   // Keep anything typed but not saved yet, and the focus, across redraws.
@@ -315,8 +374,11 @@ function dzRenderDoc(d) {
   const qDraft = $('[data-dz-qform] input', el)?.value || '';
   const scroll = el.scrollTop;
   el.innerHTML = `<nav class="dz-jump">${[['gaps', `Gaps${d.checks.filter((c) => c.level === 'gap').length ? ` (${d.checks.filter((c) => c.level === 'gap').length})` : ''}`], ['pitch', 'Pitch'], ['players', 'Players'], ['loop', 'Loop'], ['mechanics', 'Mechanics'], ['skills', 'Skills'], ['progression', 'Progression']].map(([k, n]) => `<a href="#" data-act="dz-jump" data-to="${k}">${n}</a>`).join('')}</nav>
-    ${dzGaps(d)}${dzPitch(d)}${dzPlayers(d)}${dzLoops(d)}${dzMechanics(d)}${dzSkills(d)}${dzProgression(d)}
+    ${dzProduction(d)}${dzGaps(d)}${dzPitch(d)}${dzPlayers(d)}${dzLoops(d)}${dzMechanics(d)}${dzSkills(d)}${dzProgression(d)}
     ${d.sent?.length ? `<p class="hint">Sent to the GDD ${esc(ago(d.sent.at(-1).at))}${d.sent.at(-1).kind === 'draft' ? ' as a draft' : ' as its first version'}.</p>` : ''}`;
+  // The GDD draft is reviewed on the GDD tab and the set-up runs in the background: look again soon.
+  clearTimeout(DZ.reload.prod);
+  if (d.prodBusy || ['checking', 'drafting', 'review', 'setting-up'].includes(d.production?.stage)) DZ.reload.prod = setTimeout(async () => { if (dzShownId() === d.id) { await dzLoad(d.id); dzRender(d.id); } }, 6000);
   for (const [k, v] of Object.entries(dirty)) { const x = $(`[data-dz-field="${CSS.escape(k)}"]`, el); if (x) { x.value = v; x.dataset.dirty = '1'; } }
   if (qDraft) $('[data-dz-qform] input', el).value = qDraft;
   el.scrollTop = scroll;
@@ -499,6 +561,36 @@ Object.assign(ACTIONS, {
         },
       }],
     });
+  },
+  'dz-prod': async () => {
+    const d = dzCur();
+    if (!d.production) {
+      DZ.data[d.id] = await api('POST', `/api/designs/${d.id}/production`, { step: 'check' });
+      dzRender(d.id);
+    }
+    $('#dz-sec-production')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
+  'dz-prod-step': async (x) => {
+    const id = dzShownId();
+    DZ.data[id] = await api('POST', `/api/designs/${id}/production`, { step: x.step });
+    dzRender(id);
+  },
+  'dz-prod-draft': (x) => {
+    const d = dzCur();
+    const mode = $('[data-dz-pmode]')?.value || 'add';
+    const go = async () => {
+      DZ.data[d.id] = await api('POST', `/api/designs/${d.id}/production`, { step: 'draft', override: !!x.override, mode });
+      dzRender(d.id);
+      toast('Writing the GDD (several minutes). It shows on the GDD tab for you to review.');
+    };
+    if (x.override) return confirmModal('Write the GDD with serious gaps?', 'Where the design is silent, Claude writes the default it would build and marks it as an open question. Agents build on those defaults until you answer them.', 'Write it anyway', go);
+    return go();
+  },
+  'dz-goto': (x) => {
+    const d = dzCur();
+    if (!d?.gameId) return;
+    selectGame(d.gameId);
+    openTab(x.tab);
   },
   'dz-make-game': async () => {
     const d = dzCur();

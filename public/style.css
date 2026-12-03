@@ -1241,5 +1241,15 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .dz-done li { opacity: .6; background: var(--panel); border-left-color: var(--line-2); }
 .dz-qadd { display: flex; gap: 6px; align-items: center; }
 .dz-sec .dz-qadd input { margin: 0; }
+.dz-pstage { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 10px 12px; margin: 0 0 8px; }
+.dz-pstage > .row { gap: 8px; }
+.dz-pstage.past { border-color: var(--line); opacity: .85; }
+.dz-pstage.later { opacity: .55; }
+.dz-pnum { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line-2); flex: none; }
+.dz-pnum.ok { background: var(--green); color: var(--bg); border-color: var(--green); }
+.dz-pitems { display: grid; gap: 4px; margin: 6px 0; }
+.dz-pitem { padding: 4px 0; border-top: 1px solid var(--line); gap: 8px; }
+.dz-pitems .dz-pitem:first-child { border-top: 0; }
+.dz-pgo { gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 @media (max-width: 1100px) { .dz-cols { grid-template-columns: 1fr; overflow: auto; } .dz-chat { border-right: 0; border-bottom: 1px solid var(--line); height: 65vh; } .dz-doc { overflow: visible; } }
 @media (max-width: 800px) { .dz-page { grid-template-columns: 1fr; } .dz-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 180px; } .dz-two { grid-template-columns: 1fr; } }

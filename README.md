@@ -531,6 +531,20 @@ Ballast keeps the GDD as numbered Markdown versions (`~/.ballast/gdd/<game>/`) a
 - **Feedback becomes a draft.** Write feedback on the design. Claude (Opus, or Sonnet for speed) reads the whole GDD and the code, and proposes exact edits: the section, the passage as it stands, the new text, and which part of your feedback it answers. It keeps the GDD's own structure and terms, and fixes anything elsewhere that the change would contradict. Where your feedback leaves a real design choice open, it asks, with options and the assumption it drafted on. Answer the questions (or tap an option), add anything, and it revises the whole draft. Edits whose passage isn't in the current GDD are marked *not found*.
 - **Accept.** Untick what you don't want, then accept. The edits are applied to the current version and saved as the next one, then written back where the GDD lives: into the Claude Docs doc through the connector (the card reports which edits landed), or as an urgent `[docs]` ticket that commits them to the repo's GDD files (or to `gdd/GDD.md` when the GDD lives only in Ballast). A read-only claude.ai page can't be written to. The GDD re-evaluation then brings the board in line.
 - **Notes that change the design.** When triage finds that a Feed note changes the design (a rule, number, system, content or goal), it also starts a GDD draft for your review, so the GDD keeps up with what you decide while playing. The GDD tab's count shows drafts waiting for you.
+- **Written for AI development.** AI agents build the game from the GDD one ticket at a time, with no one to ask, so any draft that adds a new system writes it in the *AI-first format*:
+  - a section per system with a stable id;
+  - the skill it trains;
+  - numbered rules, one testable statement each;
+  - a table of every number (start value, unit, range), with guesses marked *(tune)*;
+  - its states and transitions;
+  - what the player sees and hears for each event;
+  - what it needs and feeds;
+  - done checks for L0 to L3 that an agent can verify (a test, a gym check or a capture);
+  - what to build at L0 and what not to build yet;
+  - a gym for each core mechanic.
+
+  The document also gets a skills table, a build order with the core loop first, content as tables, and open questions marked OPEN, each with the default to build on. A short human layer (pitch, fantasy, players) stays at the top. For Jungle Engine games it follows the engine's names and packages. Edits to text already in the GDD keep its own style.
+- **Rewrite for AI development.** Use this button on the GDD tab only when you want the whole GDD in the AI-first format. It drafts the whole document rewritten, keeping every decision and listing anything it left out. You read it in full before accepting. Accepting replaces the whole text where the GDD lives. It is never automatic.
 
 ## Game design: working an idea out with Claude
 
@@ -558,6 +572,18 @@ Ballast keeps the GDD as numbered Markdown versions (`~/.ballast/gdd/<game>/`) a
   - Attach a design to a game with the **Game** menu. It then also shows as the **Design** view in that game's GDD tab, and Claude can read the game's files and current GDD.
   - **Send to the GDD** turns the design into a normal GDD draft (players, loop, mechanics, progression and skills, with the tables) that you review and accept as usual. Nothing reaches the doc until you accept. A game with no GDD anywhere gets the design as its first version. If the GDD lives elsewhere, import it first.
   - **Make it a game** (on a design with no game) opens New game with the name and a brief written from the design, and attaches the design to the new game.
+  - **Put into production** takes a design to a game that agents can start building, in three steps. They show at the top of the design.
+    1. **Is it ready to build?** You see Ballast's gaps, then a quick read by Claude (Sonnet) of what agents would have to guess at. Findings are marked *blocker*, *risk* or *note*, each with what to settle. With serious gaps the button becomes **Write the GDD anyway**: where the design is silent, the GDD gets a default marked as an open question. A design with no game is asked to **Make it a game** first.
+    2. **The GDD, written for AI development.** Opus writes it in the AI-first format from the design and your conversation with Claude. Candidate mechanics become open questions, cut ones are left out, and the core loop comes first in the build order at L0.
+       - For a game with no GDD, this is the first GDD. A GDD that lives elsewhere is imported first.
+       - For a game that has a GDD, the design's systems are added to it, or the whole GDD is rewritten with the design in it (you choose).
+       - It is a normal draft on the GDD tab: **Review the GDD** opens it there. Answer its questions, then accept or discard it.
+    3. **Set up production** runs when you accept, one step after another:
+       - the roadmap breaks the GDD into sections by system, with milestones starting at First playable (skipped, with a note, if the game already has sections, since re-breaking replaces them);
+       - the GDD tree splits each section into parts;
+       - the Pipeline gets a *suggested* first gameplay goal.
+
+       Nothing builds on its own: you set the goal when you're ready, and autopilot stays as it was. A failed step has **Continue**.
   - **Copy as Markdown** and **Download** export it.
 
 Designs live in `~/.ballast/designs/<id>/`: `design.json` holds the design and its conversation, and `history.json` holds the undo steps.
@@ -684,8 +710,8 @@ builds/<game>/<id>/   build.log + output/
 | `src/budget.mjs` | Budget tab: cost per ticket from limit readings, waste, waiting, results against spend |
 | `src/jungledocs.mjs` | Jungle Engine docs: daily copy by page hash, change summaries, games checked against changes, docs for runs and agents |
 | `src/claudedocs.mjs` | Claude Docs documents tracked as artifacts: read through the Claude Docs connector, tab by tab, as Markdown |
-| `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, accepting and writing back |
-| `src/design.mjs` | Game design mode: designs (players, loops, mechanics, skills, beats), the conversation and its proposed changes, Ballast's own gap checks, undo, Markdown, sending to the GDD, a game brief |
+| `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, the AI-first format, whole-document rewrites, accepting and writing back |
+| `src/design.mjs` | Game design mode: designs (players, loops, mechanics, skills, beats), the conversation and its proposed changes, Ballast's own gap checks, undo, Markdown, sending to the GDD, a game brief, Put into production (readiness check, AI-first GDD draft, then roadmap, tree and a suggested goal on accept) |
 | `public/design.js` | the Game design page and the GDD tab's Design view |
 | `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds, the critic and variant picks on rounds |
 | `src/assets.mjs` | the asset list per game (files from git and Claude's catalog), kept current as the game's commits move |

@@ -19,6 +19,9 @@ import { bus, changed } from './bus.mjs';
 import * as claude from './claude.mjs';
 import * as orch from './orchestrator.mjs';
 import * as gddedit from './gddedit.mjs';
+import * as roadmap from './roadmap.mjs';
+import * as gddtree from './gddtree.mjs';
+import * as pipeline from './pipeline.mjs';
 import { recordUsage } from './usage.mjs';
 import { pickAccount } from './ask.mjs';
 import { SUBTYPES } from './audits.mjs';
@@ -103,6 +106,7 @@ export function publicDesign(id) {
   const g = d.gameId && orch.getGame(d.gameId);
   return {
     ...d, seen: undefined, checks: checks(d), busy: busy.has(id), live: live.get(id) || null,
+    production: publicProduction(d), prodBusy: busy.has(`${id}:prod`) || busy.has(`${id}:after`),
     game: g ? { id: g.id, name: g.name, hasGdd: !!g.gdd?.versions?.length } : null,
     undo: readHistory(id).at(-1)?.label || null,
     defaultModel: db.settings.designModel || 'opus',
@@ -688,6 +692,225 @@ Where the GDD already covers something, edit it in place, in the GDD's own struc
   d.sent.push({ at: Date.now(), gameId: game.id, kind: 'draft', draftId: draft.id });
   write(d, { touch: false });
   return { draftId: draft.id, game: game.name };
+}
+
+// ---------------------------------------------------------------------------
+// Put into production: (1) a readiness check, (2) the game's GDD written in the AI-first format from
+// the design and its conversation, reviewed as a normal GDD draft, (3) once the director accepts it,
+// the roadmap (sections by system, milestones from First playable), the GDD tree's subsections, and a
+// suggested first gameplay goal on the Pipeline. Nothing starts building on its own: the goal is only
+// a suggestion, and autopilot is left as it is.
+
+const READY_SCHEMA = {
+  type: 'object', required: ['verdict', 'items'],
+  properties: {
+    verdict: { type: 'string', description: 'Two plain sentences: is it ready to build, and the one thing that matters most.' },
+    items: {
+      type: 'array', maxItems: 10,
+      items: {
+        type: 'object', required: ['severity', 'area', 'text', 'fix'],
+        properties: {
+          severity: { enum: ['blocker', 'risk', 'note'], description: 'blocker: agents would have to guess at the core of the game. risk: likely rework later. note: worth knowing.' },
+          area: { type: 'string', description: 'players, loop, mechanics, skills, progression, scope or content.' },
+          text: { type: 'string', description: 'The gap, in one plain sentence.' },
+          fix: { type: 'string', description: 'What to settle in the design to close it, in one sentence.' },
+        },
+      },
+    },
+  },
+};
+
+const prodOf = (d) => (d.production ||= { stage: 'idle', steps: {} });
+const pstep = (d, key, patch) => { const p = prodOf(d); p.steps[key] = { ...(p.steps[key] || {}), ...patch, at: Date.now() }; write(d, { touch: false }); };
+const serious = (p) => [...(p.check?.ballast || []), ...(p.check?.claude?.items || []).filter((x) => x.severity === 'blocker')];
+
+// (1) Ballast's own gaps straight away, then a quick read by Claude: is it buildable without guessing?
+export function productionCheck(id) {
+  const d = get(id);
+  must(!busy.has(`${id}:prod`), 'Already working on this.', 409);
+  const acct = must(pickAccount(), 'No logged-in account has usage free right now.');
+  const p = prodOf(d);
+  must(['idle', 'checking', 'checked'].includes(p.stage), 'This design is already past the check. Start again to check it anew.', 409);
+  Object.assign(p, { stage: 'checking', error: null, override: false, check: { at: Date.now(), ballast: checks(d).filter((c) => c.level === 'gap'), claude: { status: 'thinking' } } });
+  write(d, { touch: false });
+  busy.add(`${id}:prod`);
+  (async () => {
+    const { result } = await claude.runQuick({
+      account: acct,
+      args: ['--model', 'sonnet', '--tools', '', '--permission-mode', 'dontAsk', '--json-schema', JSON.stringify(READY_SCHEMA)],
+      prompt: `A solo developer wants to put this game design into production: AI agents will build it from a GDD written from the design, a ticket at a time, starting with the core loop at L0 Greybox (placeholder art, proves the idea is fun). Judge whether it is ready for that.
+
+Blockers are gaps that would make the agents guess at the heart of the game: no core loop, a core mechanic with no rules or no numbers to start from, no idea what the first playable must prove, target players missing. Risks are things that will likely cause rework later. Notes are worth knowing. Don't list polish, content volume or late-game detail as blockers: those can come after the first playable. At most ten items, most important first. Plain words.
+
+The design:
+
+${markdown(d, { ids: false })}
+
+Ballast's own checks found these gaps:
+${p.check.ballast.map((c) => `- (${c.area}) ${c.text}`).join('\n') || '- none'}`,
+    });
+    if (result) recordUsage({ account: acct, gameId: d.gameId || null, kind: 'design-ready', result });
+    const out = must(result?.structured_output, clip(result?.result, 300) || 'No answer came back.');
+    p.check.claude = { status: 'done', verdict: one(out.verdict, 600), items: (out.items || []).slice(0, 10).map((x) => ({ severity: ['blocker', 'risk', 'note'].includes(x.severity) ? x.severity : 'note', area: one(x.area, 30), text: one(x.text, 300), fix: one(x.fix, 300) })) };
+    p.stage = 'checked';
+  })().catch((err) => { p.check.claude = { status: 'error', error: one(err.message, 300) }; p.stage = 'checked'; })
+    .finally(() => { busy.delete(`${id}:prod`); write(d, { touch: false }); });
+  return publicDesign(id);
+}
+
+// (2) The GDD. A game without a GDD gets its first one; a game with one gets the design's systems added
+// as AI-first sections (or, if the director picks it, the whole GDD rewritten with the design in it).
+export async function productionDraft(id, { override = false, mode = 'add' } = {}) {
+  const d = get(id);
+  const p = prodOf(d);
+  must(p.check, 'Run the readiness check first.');
+  must(p.stage !== 'checking', 'The readiness check is still running.', 409);
+  const game = must(d.gameId && orch.getGame(d.gameId), 'Make it a game first: production needs a game to build.');
+  if (serious(p).length && !override) throw Object.assign(new Error(`${serious(p).length} serious gap${serious(p).length > 1 ? 's' : ''}: settle them in the design, or go ahead anyway.`), { status: 409 });
+  must(!busy.has(`${id}:prod`), 'Already working on this.', 409);
+  busy.add(`${id}:prod`);
+  try {
+    // A GDD that lives elsewhere (Claude Docs, the repo) is brought into Ballast first.
+    if (!game.gdd?.versions?.length) await gddedit.importGdd(game.id).catch(() => null);
+    const has = !!game.gdd?.versions?.length;
+    const dir = path.join(HOME, 'gdd', game.id);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `design-${d.id}.md`);
+    const talk = path.join(dir, `design-${d.id}-conversation.md`);
+    fs.writeFileSync(file, markdown(d));
+    fs.writeFileSync(talk, `# The conversation behind "${d.name}"\n\n${d.chat.filter((m) => m.text && !m.error).map((m) => `**${m.role === 'director' ? 'Director' : 'Claude'}:** ${m.text}${m.changes?.length ? `\n\n_Proposed changes: ${m.changes.map((c) => `${c.summary} (${c.status})`).join('; ')}_` : ''}`).join('\n\n---\n\n')}\n`);
+    const rewrite = !has || mode === 'rewrite';
+    const what = !has ? 'Write the game\'s first GDD' : rewrite ? 'Rewrite the whole GDD, with the design in it,' : 'Add the design\'s systems to the GDD';
+    const feedback = `Put the game design "${d.name}" into production. ${what} in the AI-first format, so AI agents can build the game from it.
+The design, worked out with the director on Ballast's Design page, is in ${file}. The conversation that produced it is in ${talk}. Read both in full: the design is the source of truth for the players, loops, mechanics, progression and skills; the conversation says why, and what the director turned down.
+How the design maps into the GDD:
+- Each core loop and each core or supporting mechanic becomes a system section. Candidate mechanics go under Open questions; cut ones are left out.
+- The skill matrix becomes the Skills table and each system's Purpose. Keep the design's skill names; give each a stable id.
+- The progression beats become the progression (what each beat introduces and combines, its twist, the challenge and mastery curve) and the content tables.
+- The design's open questions become OPEN items, each with the default to build on.
+- The core loop comes first in the build order, at L0 Greybox. Its L0 done checks are what the First playable milestone proves.
+- Every done check is something an agent can verify: a test, a gym check, or a capture.${has && !rewrite ? '\nAdd each system as a new section. Where the GDD already has a section on the same system, rewrite that section into the AI-first format, keeping its decisions; where it says something different, the design wins, but ask where the difference looks deliberate. Add or update the Skills, Build order and Open questions sections. Leave the rest of the GDD as it is.' : ''}${has && rewrite ? '\nKeep every decision in the current GDD that the design doesn\'t change; list anything you leave out in dropped.' : ''}`;
+    const gd = gddedit.draft(game.id, { feedback, mode: rewrite ? 'rewrite' : 'edit', model: 'opus', title: `Put "${d.name}" into production: the ${has && !rewrite ? 'design\'s systems in the GDD' : has ? 'GDD rewritten' : 'first GDD'}, AI-first`, from: `the design "${d.name}"` });
+    Object.assign(p, { stage: 'drafting', override: !!override, gameId: game.id, draftId: gd.id, mode: rewrite ? 'rewrite' : 'add', steps: {}, error: null });
+    d.sent.push({ at: Date.now(), gameId: game.id, kind: 'production', draftId: gd.id });
+    write(d, { touch: false });
+    return publicDesign(id);
+  } finally { busy.delete(`${id}:prod`); }
+}
+
+// Where the GDD draft stands, from the game (the draft is reviewed on the GDD tab).
+function draftOf(p) {
+  const game = p.gameId && orch.getGame(p.gameId);
+  return game?.gdd?.drafts?.find((x) => x.id === p.draftId) || null;
+}
+
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+async function until(test, { every = 4000, max = 60 * 60e3 } = {}) {
+  const end = Date.now() + max;
+  while (Date.now() < end) { const v = test(); if (v) return v; await sleep(every); }
+  throw new Error('Took longer than an hour.');
+}
+
+// (3) After the director accepts the GDD: roadmap, subsections, a suggested first goal. Each step
+// waits for the one before; a step that can't run says why and the chain carries on where it can.
+async function afterAccept(d, game) {
+  const p = prodOf(d);
+  const key = `${d.id}:after`;
+  if (busy.has(key)) return;
+  busy.add(key);
+  p.stage = 'setting-up';
+  write(d, { touch: false });
+  try {
+    // Roadmap: sections by system, with the default milestones (First playable first).
+    if (p.steps.roadmap?.status !== 'done' && p.steps.roadmap?.status !== 'skipped') {
+      if (!game.repoPath) pstep(d, 'roadmap', { status: 'skipped', note: 'The game has no folder yet, so the roadmap can\'t read the code. Break it down on the Roadmap tab once it has one.' });
+      else if (game.roadmap?.features?.length) pstep(d, 'roadmap', { status: 'skipped', note: `The game already has ${game.roadmap.features.length} sections, so they were kept. If the new GDD changes them, break it down again on the Roadmap tab (that replaces the sections).` });
+      else {
+        pstep(d, 'roadmap', { status: 'running' });
+        if (game.roadmap?.status !== 'running') roadmap.start(game.id, { scheme: 'systems' });
+        await until(() => game.roadmap?.status !== 'running');
+        if (game.roadmap?.status === 'error') throw Object.assign(new Error(`Roadmap: ${game.roadmap.error}`), { step: 'roadmap' });
+        pstep(d, 'roadmap', { status: 'done', note: `${game.roadmap.features.length} sections, milestones from ${game.roadmap.milestones?.[0]?.name || 'First playable'}.` });
+      }
+    }
+    // The GDD tree: each section split into the parts a director builds and judges one at a time.
+    if (game.roadmap?.features?.length && p.steps.tree?.status !== 'done') {
+      pstep(d, 'tree', { status: 'running' });
+      gddtree.breakDown(game.id);
+      await until(() => game.roadmap.features.every((f) => !['queued', 'thinking'].includes(f.subsStatus?.status)));
+      const bad = game.roadmap.features.filter((f) => f.subsStatus?.status === 'error');
+      pstep(d, 'tree', { status: 'done', note: `${game.roadmap.features.reduce((s, f) => s + (f.subs?.length || 0), 0)} subsections${bad.length ? `; ${bad.length} section${bad.length > 1 ? 's' : ''} failed (try again on the GDD tree)` : ''}.` });
+    } else if (!game.roadmap?.features?.length) pstep(d, 'tree', { status: 'skipped', note: 'No sections to split yet.' });
+    // A suggested first gameplay goal. Only a suggestion: the director sets it on the Pipeline tab.
+    const track = game.pipeline?.tracks?.gameplay;
+    if (track?.goal?.status === 'active') pstep(d, 'suggest', { status: 'skipped', note: `Gameplay already has a goal: "${track.goal.title}".` });
+    else if (!game.repoPath) pstep(d, 'suggest', { status: 'skipped', note: 'The game has no folder yet.' });
+    else {
+      pstep(d, 'suggest', { status: 'running' });
+      pipeline.suggest(game.id, 'gameplay');
+      await until(() => game.pipeline?.tracks?.gameplay?.suggestion?.status !== 'thinking');
+      const s = game.pipeline.tracks.gameplay.suggestion;
+      if (s?.status === 'error') throw Object.assign(new Error(`Pipeline suggestion: ${s.error}`), { step: 'suggest' });
+      pstep(d, 'suggest', { status: 'done', note: s?.title ? `"${s.title}"` : '' });
+    }
+    p.stage = 'done';
+    orch.feedPost(game.id, { kind: 'system', from: 'Design', text: `"${d.name}" is in production: the AI-first GDD is saved${p.steps.roadmap?.status === 'done' ? ', the roadmap has its sections and milestones' : ''}${p.steps.tree?.status === 'done' ? ', the GDD tree its subsections' : ''}${p.steps.suggest?.status === 'done' ? ', and the Pipeline tab has a suggested first gameplay goal waiting for you to set it' : ''}. Nothing builds until you set a goal or turn autopilot on.` });
+  } catch (err) {
+    if (err.step) pstep(d, err.step, { status: 'error', note: one(err.message, 300) });
+    Object.assign(p, { stage: 'error', error: one(err.message, 300) });
+  } finally {
+    busy.delete(key);
+    write(d, { touch: false });
+  }
+}
+
+// Carry on after a failed step or a restart.
+export function productionContinue(id) {
+  const d = get(id);
+  const p = prodOf(d);
+  const game = must(p.gameId && orch.getGame(p.gameId), 'The game is gone.');
+  must(draftOf(p)?.status === 'accepted', 'Accept the GDD draft first (GDD tab).');
+  for (const k of Object.keys(p.steps)) if (p.steps[k].status === 'error' || p.steps[k].status === 'running') p.steps[k].status = 'pending';
+  afterAccept(d, game);
+  return publicDesign(id);
+}
+
+// Start over (a new check), e.g. after changing the design.
+export function productionReset(id) {
+  const d = get(id);
+  must(!busy.has(`${id}:prod`) && !busy.has(`${id}:after`), 'Still working on it.', 409);
+  d.production = { stage: 'idle', steps: {} };
+  write(d, { touch: false });
+  return publicDesign(id);
+}
+
+// What the page shows: the stage, the check, the draft's state on the GDD tab, the steps after it.
+function publicProduction(d) {
+  const p = d.production;
+  if (!p || p.stage === 'idle') return null;
+  const gd = draftOf(p);
+  let stage = p.stage;
+  if (stage === 'drafting' && gd) stage = gd.status === 'thinking' ? 'drafting' : gd.status === 'review' ? 'review' : gd.status === 'accepted' ? 'accepted' : gd.status === 'discarded' ? 'discarded' : gd.status === 'error' ? 'draft-error' : stage;
+  return { ...p, stage, serious: serious(p).length, draft: gd ? { id: gd.id, status: gd.status, summary: gd.summary, questions: gd.questions?.length || 0, version: gd.version, error: gd.error, writeBack: gd.writeBack } : null };
+}
+
+gddedit.acceptHooks.push((game, gd) => {
+  for (const x of list({ gameId: game.id })) {
+    const d = get(x.id);
+    if (d.production?.draftId === gd.id) { afterAccept(d, game); return; }
+  }
+});
+
+export function initProduction() {
+  for (const x of list()) {
+    const d = get(x.id);
+    const p = d.production;
+    if (!p) continue;
+    if (p.stage === 'checking') Object.assign(p, { stage: 'checked', check: { ...p.check, claude: { status: 'error', error: 'Ballast restarted during the check. Check again.' } } });
+    else if (p.stage === 'setting-up') Object.assign(p, { stage: 'error', error: 'Ballast restarted while setting up. Press Continue.' });
+    else continue;
+    write(d, { touch: false });
+  }
 }
 
 // A game brief written from the design, for "Make it a game". No model: it's the design, condensed.
