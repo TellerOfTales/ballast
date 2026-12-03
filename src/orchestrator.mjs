@@ -32,6 +32,7 @@ import * as pipeline from './pipeline.mjs';
 import * as play from './play.mjs';
 import * as roadmap from './roadmap.mjs';
 import * as lookdev from './lookdev.mjs';
+import * as agentsettings from './agentsettings.mjs';
 
 export const runtime = { baseUrl: '' }; // filled in by the server once it is listening
 const MCP_SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-server.mjs');
@@ -1744,6 +1745,12 @@ export async function agentApi(agentId, tool, args = {}) {
       save();
       changed();
       return 'Saved as a suggestion. The director decides whether to use it.';
+    }
+    case 'ballast_settings': {
+      if (!args.set || !Object.keys(args.set).length) return agentsettings.describe(game, { cloud: false });
+      const r = agentsettings.apply(game, agent, args.set, args.why, { source: 'tool' });
+      const done = r.applied.map((c) => `${c.key}: ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)}`);
+      return [done.length ? `Changed (the director sees this in the feed and can undo it):\n${done.join('\n')}` : 'Nothing changed.', r.errors.length && `Not changed:\n${r.errors.join('\n')}`].filter(Boolean).join('\n\n');
     }
     case 'read_notes': {
       const notes = readFeed(game.id, 2000).filter((e) => e.kind === 'note').slice(-(Number(args.limit) || 5));

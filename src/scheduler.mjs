@@ -72,7 +72,20 @@ export function suggestBuild(gameId) {
       if (deps['react-scripts']) return { command: `${install} && npm run build`, outputPath: 'build', why: 'A Create React App project.' };
       return { command: `${install} && npm run build`, outputPath: 'dist', why: 'Its package.json has a build script. Check the output folder name.' };
     }
-    if (fs.existsSync(path.join(root, 'project.godot'))) return { command: 'godot --headless --export-release "Web" build/index.html', outputPath: 'build', why: 'A Godot project: needs a Web export preset named "Web" and Godot on PATH.' };
+    // The team's own build script knows the project best (it may fetch its engine, pick a preset…).
+    const script = process.platform === 'win32'
+      ? (fs.existsSync(path.join(root, 'build.cmd')) && 'build.cmd') || (fs.existsSync(path.join(root, 'build.ps1')) && 'powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1')
+      : fs.existsSync(path.join(root, 'build.sh')) && 'sh build.sh';
+    if (script) return { command: script, outputPath: 'build', why: 'The repo has its own build script. Check which folder it leaves the game in, and set that as the output folder.' };
+    if (fs.existsSync(path.join(root, 'project.godot'))) {
+      let presets = [];
+      try { presets = [...fs.readFileSync(path.join(root, 'export_presets.cfg'), 'utf8').matchAll(/^name="([^"]+)"/gm)].map((m) => m[1]); } catch { /* no presets */ }
+      const web = presets.find((n) => /web|html/i.test(n));
+      const desk = presets.find((n) => (process.platform === 'win32' ? /win/i : /linux|mac/i).test(n));
+      if (web) return { command: `godot --headless --export-release "${web}" build/index.html`, outputPath: 'build', why: `A Godot project with a "${web}" export preset. Needs Godot on PATH.` };
+      if (desk) return { command: `godot --headless --export-release "${desk}" build/${game.slug}${process.platform === 'win32' ? '.exe' : ''}`, outputPath: 'build', why: `A Godot project with a "${desk}" export preset (no Web preset). Needs Godot on PATH.` };
+      return { command: 'godot --headless --export-release "Web" build/index.html', outputPath: 'build', why: 'A Godot project with no export presets yet: it needs a Web export preset named "Web" and Godot on PATH.' };
+    }
   }
   return null;
 }

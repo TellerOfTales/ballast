@@ -472,6 +472,10 @@ In a game's Settings:
 
 **Build now** on the Builds tab runs one immediately.
 
+**Agents fix the build settings too.** A build often fails because of Ballast's settings, not the code: a command the PC can't run, the wrong output folder, a timeout that's too short. Agents know the repo far better, so each game's agents can change four of its settings: the build command, the output folder, the build timeout and the check command. Nothing else: not who works, spend, permissions, autopilot or review. Every hand-off tells them the current values and where the build runs. Local agents use the `ballast_settings` tool. Cloud agents add a `## Ballast settings` section to their report, which Ballast applies when the report lands, before the next build. A Pipeline "fix the build" ticket now carries the end of the build log (cloud agents can't open the log on your PC), the settings, and a note to fix a wrong setting rather than bend the code to fit it. Each change is posted to the feed with the old and new value and the agent's reason. The feed post and the Builds tab's **Changed by agents** card each have **Undo**, which restores the old value and tells the agent. Turn it off in Settings with **Agents can fix Ballast's build settings**.
+
+When a game has no build command, the suggestion on the Builds tab now prefers the repo's own build script (`build.cmd`, `build.ps1` or `build.sh`). For Godot it suggests a Web export only when the project has a Web export preset.
+
 ### Playing a build
 
 Every build offers what its output supports, and the game header has **▶ Play latest**:
@@ -753,6 +757,7 @@ builds/<game>/<id>/   build.log + output/
 | `src/cloud.mjs` | claude.ai artifact sync and review routing |
 | `src/remote.mjs` | cloud games: triage, cloud sessions, GitHub report polling |
 | `src/review.mjs` | departments, review modes, approve / request changes, auto-approve |
+| `src/agentsettings.mjs` | the build and check settings agents may change (tool and report section), the change log, Undo |
 | `src/inbox.mjs` | Director's Inbox |
 | `src/git.mjs` | worktree and integration-branch helpers |
 | `public/` | the UI (vanilla JS, no build step) |

@@ -16,6 +16,7 @@ import * as cloud from './cloud.mjs';
 import * as remote from './remote.mjs';
 import * as review from './review.mjs';
 import * as inbox from './inbox.mjs';
+import * as agentsettings from './agentsettings.mjs';
 import * as deptnotes from './deptnotes.mjs';
 import * as targets from './targets.mjs';
 import * as assets from './assets.mjs';
@@ -195,6 +196,7 @@ route('PATCH', '/api/settings', (_, body) => {
   if (body.limitGuardPct !== undefined) db.settings.limitGuardPct = Math.min(100, Math.max(1, Number(body.limitGuardPct) || 95));
   if (body.digestDaily !== undefined) db.settings.digestDaily = !!body.digestDaily;
   if (body.blockTriage !== undefined) db.settings.blockTriage = !!body.blockTriage;
+  if (body.agentSettings !== undefined) db.settings.agentSettings = !!body.agentSettings;
   if (body.weeklyReport) {
     const day = body.weeklyReport.day === '' || body.weeklyReport.day == null ? null : Math.min(6, Math.max(0, Number(body.weeklyReport.day)));
     db.settings.weeklyReport = { day, time: /^([01]?\d|2[0-3]):[0-5]\d$/.test(body.weeklyReport.time || '') ? body.weeklyReport.time.padStart(5, '0') : '16:00' };
@@ -260,6 +262,8 @@ route('POST', '/api/games/:id/build', (p) => {
   return { started: true };
 });
 route('POST', '/api/games/:id/build/cancel', (p) => cancelBuild(p.id));
+// Undo a settings change an agent made (src/agentsettings.mjs).
+route('POST', '/api/games/:id/settings-changes/:change/undo', (p) => { agentsettings.undo(p.id, p.change); return { ok: true }; });
 
 route('PATCH', '/api/agents/:id', (p, body) => orch.updateAgent(p.id, body));
 route('DELETE', '/api/agents/:id', (p) => orch.removeAgent(p.id));

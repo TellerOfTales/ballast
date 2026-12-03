@@ -822,6 +822,7 @@ function awayPill() {
 
 function feedEntry(e) {
   const when = `<span class="when">${clock(e.ts)}</span>`;
+  if (e.kind === 'system' && e.settingsChangeIds?.length) return `<div class="entry system"><div class="body"><div class="md">${md(e.text)}</div><span class="hint" style="margin:0">${clock(e.ts)}</span>${settingsUndoHtml(e.settingsChangeIds)}</div></div>`;
   if (e.kind === 'system') return `<div class="entry system"><div class="body">${esc(e.text)} · ${clock(e.ts)}</div></div>`;
   if (e.kind === 'video') {
     return `<div class="entry video-entry" data-video="${esc(e.videoId)}"><div class="head"><span class="avatar" style="background:var(--accent)">★</span><span class="who">${esc(e.from)}</span><span class="pill queued vid-stage">🎬 reviewing the video…</span>${when}</div>
@@ -865,6 +866,7 @@ function feedEntry(e) {
   if (e.kind === 'question') body += `<div style="margin-top:8px"><button class="btn small" data-act="q-answer" data-id="${e.questionId}">Answer</button></div>`;
   if (e.kind === 'note' && e.num && !e.to) body += `<div class="note-acts"><button class="ghost small" data-act="note-check" data-num="${e.num}" title="Does this feedback confirm any blocked ticket, or send it back? New notes are checked by themselves.">Check blocked tickets</button></div>`;
   if (e.kind === 'build') body +=`<div style="margin-top:8px"><button class="btn small" data-act="build-log" data-id="${e.buildId}">View log</button></div>`;
+  if (e.settingsChangeIds?.length) body += settingsUndoHtml(e.settingsChangeIds);
   return `<div class="entry ${e.kind}">
     <div class="head">${av}<span class="who">${esc(e.from || (e.kind === 'build' ? 'Build' : 'Ballast'))}</span>${label}${when}</div>
     <div class="body">${body}${attachmentsHtml(e.attachments)}</div>
@@ -1343,7 +1345,31 @@ function renderBuilds() {
       ${running ? '<button class="danger" data-act="build-cancel">Cancel build</button>' : '<button class="primary" data-act="build-now">Build now</button>'}
     </div>
     ${g.build.command ? '' : buildSuggestCard(g)}
+    ${agentSettingsCard(g)}
     ${builds.length ? builds.map(buildCard).join('') : '<p class="hint">No builds yet.</p>'}`;
+}
+
+// Settings an agent changed (src/agentsettings.mjs): the latest few, each with Undo while it still holds.
+const SETTING_LABEL = { 'build.command': 'Build command', 'build.outputPath': 'Output folder', 'build.timeoutMin': 'Build timeout (min)', checkCommand: 'Check command' };
+function settingsChangeLine(g, c) {
+  const shown = (v) => (v === '' || v == null ? '<span class="hint" style="display:inline;margin:0">(empty)</span>' : `<code>${esc(String(v).slice(0, 160))}</code>`);
+  return `<div class="tline" style="margin:6px 0"><b>${esc(SETTING_LABEL[c.key] || c.key)}</b>: ${shown(c.from)} → ${shown(c.to)}
+    <span class="hint" style="display:inline;margin:0"> · ${esc(c.by)} · ${clock(c.at)}</span>
+    ${c.undoneAt ? '<span class="pill">undone</span>' : `<button class="ghost small" data-act="settings-undo" data-game="${g.id}" data-id="${c.id}" title="Put the old value back; the agent is told">Undo</button>`}
+    ${c.why ? `<div class="hint" style="margin:2px 0 0">${esc(c.why)}</div>` : ''}</div>`;
+}
+function agentSettingsCard(g) {
+  const log = (g.settingsLog || []).slice(-5).reverse();
+  if (!log.length) return '';
+  return `<div class="card"><b>Changed by agents</b><div class="hint" style="margin:2px 0 4px">Agents fix Ballast's build and check settings for this game when those are what's failing. Turn that off in Settings.</div>${log.map((c) => settingsChangeLine(g, c)).join('')}</div>`;
+}
+function settingsUndoHtml(ids) {
+  const g = game();
+  const list = (g?.settingsLog || []).filter((c) => ids.includes(c.id));
+  if (!list.length) return '';
+  return `<div style="margin-top:6px">${list.map((c) => c.undoneAt
+    ? `<span class="pill">${esc(SETTING_LABEL[c.key] || c.key)}: undone</span>`
+    : `<button class="ghost small" data-act="settings-undo" data-game="${g.id}" data-id="${c.id}" title="Put the old value back; the agent is told">Undo ${esc((SETTING_LABEL[c.key] || c.key).toLowerCase())}</button>`).join(' ')}</div>`;
 }
 
 // No build command yet: suggest one read from the game's project.
@@ -5027,6 +5053,7 @@ function globalSettingsModal() {
       <div class="two">
         <label class="check" style="margin-top:22px"><input type="checkbox" name="digestDaily" ${s.digestDaily !== false ? 'checked' : ''}><span>Daily digest at the start of your working day</span></label>
         <label class="check"><input type="checkbox" name="blockTriage" ${s.blockTriage !== false ? 'checked' : ''}><span>Blocked tickets triage themselves<br><span class="hint" style="margin:0">Claude retries them another way, or raises a Human Intervention request with exact steps.</span></span></label>
+        <label class="check"><input type="checkbox" name="agentSettings" ${s.agentSettings !== false ? 'checked' : ''}><span>Agents can fix Ballast's build settings<br><span class="hint" style="margin:0">When a build or check fails because of a game's build command, output folder, timeout or check command, its agents change the setting. Each change shows in the feed and on the Builds tab with Undo.</span></span></label>
         <label class="field"><span>Weekly report</span><div class="row"><select name="wk.day" style="width:auto"><option value="">Off</option>${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((n, i) => `<option value="${i}"${(s.weeklyReport?.day ?? 5) === i ? ' selected' : ''}>${n}</option>`).join('')}</select><input name="wk.time" type="time" value="${esc(s.weeklyReport?.time || '16:00')}" style="width:auto"></div></label>
       </div>
       <h4 class="sub-h">Limits</h4>
@@ -5062,7 +5089,7 @@ function globalSettingsModal() {
           away: f['away.reason'] ? { reason: f['away.reason'], from: f['away.from'], to: f['away.to'], note: f['away.note'] } : null,
         };
         for (const k of Object.keys(f)) if (k.startsWith('wh.') || k.startsWith('wk.') || k.startsWith('dr.') || k.startsWith('away.')) delete f[k];
-        return api('PATCH', '/api/director', director).then(() => api('PATCH', '/api/settings', { ...f, digestDaily: !!f.digestDaily, blockTriage: !!f.blockTriage, review: reviewModes, workHours, weeklyReport }));
+        return api('PATCH', '/api/director', director).then(() => api('PATCH', '/api/settings', { ...f, digestDaily: !!f.digestDaily, blockTriage: !!f.blockTriage, agentSettings: !!f.agentSettings, review: reviewModes, workHours, weeklyReport }));
       },
     }],
   });
@@ -5881,6 +5908,7 @@ const ACTIONS = {
   'dept-mode': (d) => api('PATCH', `/api/games/${S.gameId}`, { review: { [d.d]: d.mode } }),
   'review-approve': async (d) => { const t = await api('POST', `/api/tasks/${d.id}/approve`); toast(`Approved #${t.num}`); },
   'review-changes': (d) => changesModal(d.id),
+  'settings-undo': async (d) => { await api('POST', `/api/games/${d.game}/settings-changes/${d.id}/undo`); toast('Undone. The agent is told.'); },
   'report-now': async () => { toast('Checking every account…'); await api('POST', '/api/usage/report'); },
   'targets-add': (d) => {
     const input = document.createElement('input');

@@ -26,6 +26,7 @@ import * as gddtree from './gddtree.mjs';
 import { runBuild } from './scheduler.mjs';
 import { recordUsage } from './usage.mjs';
 import * as inbox from './inbox.mjs';
+import * as agentsettings from './agentsettings.mjs';
 
 export const TRACKS = [
   { id: 'gameplay', label: 'Gameplay', dept: 'gameplay', hint: 'Systems in the order the game needs them, level by level.', tags: 'gameplay, design, level, ui, qa', stages: [] },
@@ -362,7 +363,14 @@ export function retryCycle(gameId, goalId, { fix = false } = {}) {
   if (c.status === 'error') { goal.cycles.pop(); planCycle(game, goal, { notes: c.notesIn || '', media: c.mediaIn || [] }); return publicPipeline(game); }
   if (fix && c.status === 'build-failed') {
     const b = db.builds.find((x) => x.id === c.buildId);
-    const t = orch.addTask(game.id, { title: `[tech] Fix the build for ${goal.title}`, detail: `The cycle ${c.n} build failed${b?.error ? `: ${b.error}` : ''}. Read the build log (${b?.logFile || 'Builds tab'}), fix the cause, and keep the build passing.`, createdBy: 'Pipeline' });
+    // The log lives on the director's PC, where cloud agents can't read it: put its end in the ticket.
+    let tail = '';
+    try { tail = fs.readFileSync(b.logFile, 'utf8').trim().split(/\r?\n/).slice(-60).join('\n').slice(-5000); } catch { /* no log */ }
+    const t = orch.addTask(game.id, {
+      title: `[tech] Fix the build for ${goal.title}`,
+      detail: `The cycle ${c.n} build failed${b?.error ? `: ${b.error}` : ''}. Find the cause and keep the build passing.${tail ? `\n\nEnd of the build log:\n\`\`\`\n${tail}\n\`\`\`` : `\nThe build log is on the Builds tab (${b?.logFile || 'not saved'}).`}\n\n${agentsettings.describe(game)}\n\nIf the cause is one of these settings (the command, the output folder or the timeout), change the setting instead of bending the code to fit it.`,
+      createdBy: 'Pipeline',
+    });
     Object.assign(t, { goalId: goal.id, cycle: c.n, priority: 3 });
     c.taskIds.push(t.id);
   }

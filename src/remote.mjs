@@ -22,6 +22,7 @@ import * as gddedit from './gddedit.mjs';
 import * as deptnotes from './deptnotes.mjs';
 import * as targets from './targets.mjs';
 import * as lookdev from './lookdev.mjs';
+import * as agentsettings from './agentsettings.mjs';
 
 const dispatching = new Set(); // agentIds with a session being created
 export const isDispatching = (agentId) => dispatching.has(agentId);
@@ -73,7 +74,7 @@ function context(game, agent) {
   const others = db.tasks.filter((t) => t.gameId === game.id && t.status === 'claimed' && t.claimedBy !== agent.id);
   // GDD first: it's the source of truth the rest inherits from.
   const artifacts = db.cloudArtifacts.filter((a) => a.gameId === game.id && a.summary).sort((a, b) => (b.role === 'gdd') - (a.role === 'gdd'));
-  return { notes, others, artifacts, subagentLimit: game.subagentLimit ?? db.settings.subagentLimit ?? 4 };
+  return { notes, others, artifacts, subagentLimit: game.subagentLimit ?? db.settings.subagentLimit ?? 4, settings: agentsettings.describe(game, { cloud: true }) };
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +520,12 @@ async function complete(game, agent, item, report, branch) {
     const lines = [...(section || '').matchAll(/^\s*[-*]\s*(.+?)(?::\s+(.+))?$/gm)].map(([, title, detail]) => ({ title, detail }));
     // No section means the agent didn't get to it; the note's fallback timer handles that.
     if (note?.status === 'new' && lines.length) deptnotes.taskNote(note, lines, agent.name);
+  }
+  // Settings first, so a build that follows this report already uses them.
+  const change = agentsettings.fromReport(body);
+  if (change) {
+    const r = agentsettings.apply(game, agent, change.set, change.why, { source: 'report' });
+    if (r.errors.length) orch.feedPost(game.id, { kind: 'system', from: agent.name, agentId: agent.id, text: `${agent.name} asked to change Ballast's settings, but some weren't changed:\n${r.errors.map((e) => `- ${e}`).join('\n')}` });
   }
   for (const q of reportQuestions(body)) {
     // "Capture: dagger.gif" points at a file in this task's captures folder, pulled in above.

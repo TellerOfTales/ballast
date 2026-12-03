@@ -158,6 +158,27 @@ const TOOLS = [
     },
   },
   {
+    name: 'ballast_settings',
+    description: "See or change Ballast's own settings for this game: the build command, build output folder, build timeout and check command. With no arguments it shows the current values and where Ballast runs them. Change one only when it is the cause of a failure (e.g. the build fails because the command or output folder is wrong, not because of the code); the director sees every change in the feed and can undo it.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        set: {
+          type: 'object',
+          description: 'The settings to change, e.g. {"build.command": "build.cmd -Config Development", "build.outputPath": "builds"}.',
+          properties: {
+            'build.command': { type: 'string' },
+            'build.outputPath': { type: 'string' },
+            'build.timeoutMin': { type: 'number' },
+            checkCommand: { type: 'string' },
+          },
+          additionalProperties: false,
+        },
+        why: { type: 'string', description: 'One or two sentences for the director: what was wrong and why this fixes it.' },
+      },
+    },
+  },
+  {
     name: 'read_notes',
     description: 'Read the most recent director notes for this game.',
     inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 30 } } },
