@@ -4381,8 +4381,9 @@ const assetKey = (a) => `${a.name}|${(a.refs || []).join(',')}`;
 const assetPickerHtml = () => `<div class="asset-picker">
   <span class="field-label">Category</span>
   <div class="chip-row" data-cats></div>
-  <div class="row" style="margin-top:8px"><input data-asset-q placeholder="Search the game's assets: barrel, wharf, fisherman…" autocomplete="off"><button type="button" class="ghost small" data-asset-scan title="Have Claude read the game and list what's in it">Scan the game</button></div>
+  <div class="row" style="margin-top:8px"><input data-asset-q placeholder="Search the game's assets: barrel, wharf, fisherman…" autocomplete="off"><button type="button" class="ghost small" style="white-space:nowrap" data-asset-update title="Ballast keeps this list current as the game changes; this picks up the latest code right now">Update now</button></div>
   <div class="hint" data-asset-status style="margin:4px 0"></div>
+  <div class="hint" style="margin:0 0 4px">Not finding something that's in the game? <a href="#" data-asset-scan>Rescan from scratch</a> (Claude reads the whole game, about a minute).</div>
   <div class="asset-results" data-asset-results></div>
   <span class="field-label" style="margin-top:8px">Applies to</span>
   <div class="chip-row" data-asset-chosen></div>
@@ -4405,24 +4406,30 @@ function mountAssetPicker(root, { category = '', assets: chosen = [] } = {}) {
     $r('[data-asset-results]').innerHTML = d.items.length ? d.items.map((a, i) => `<label class="asset-row"><input type="checkbox" data-pick="${i}" ${picked.has(assetKey(a)) ? 'checked' : ''}>
         <span class="grow"><b>${esc(a.name)}</b> <span class="pill">${esc(d.categories.find((c) => c.id === a.category)?.label || a.category)}</span>${a.source === 'file' ? ' <span class="hint" style="display:inline">file</span>' : ''}
         <span class="hint" style="margin:0;display:block">${esc(a.description || '')}${a.refs.length ? ` <code>${esc(a.refs[0])}</code>` : ''}</span></span></label>`).join('')
-      : `<div class="hint">${d.catalog || d.files?.count ? 'No assets match.' : 'No asset list yet. Press Scan the game.'}</div>`;
-    const parts = [d.catalog ? `catalog: ${d.catalog.count} assets, scanned ${ago(d.catalog.at)}` : 'no catalog yet', d.files?.count ? `${d.files.count} asset files` : ''].filter(Boolean);
-    $r('[data-asset-status]').textContent = d.scanning ? 'Scanning the game… (about a minute)' : parts.join(' · ');
+      : `<div class="hint">${d.catalog || d.files?.count ? 'No assets match.' : d.scanning ? 'Reading the game…' : 'No asset list yet. Ballast builds it in the background; Update now builds it right away.'}</div>`;
+    const parts = [d.catalog ? `${d.catalog.count} assets${d.auto ? ', kept up to date as the game changes' : ''} (updated ${ago(d.catalog.at)}${d.catalog.checkedAt > d.catalog.at + 60e3 ? `, checked ${ago(d.catalog.checkedAt)}` : ''})` : 'no asset list yet', d.files?.count ? `${d.files.count} asset files` : ''].filter(Boolean);
+    $r('[data-asset-status]').textContent = d.scanning ? 'Reading the game… (about a minute)' : parts.join(' · ');
   };
   const fetchResults = async () => {
     st.data = await api('GET', `/api/games/${S.gameId}/assets?q=${encodeURIComponent(st.q)}&category=${encodeURIComponent(st.category)}`);
     render();
     return st.data;
   };
-  const scan = async () => {
-    const btn = $r('[data-asset-scan]');
+  // Update now: the changes since the list was last read (or a full read when there's no list).
+  // Rescan from scratch: Claude reads the whole game again.
+  const scan = async (full = false) => {
+    const btn = $r('[data-asset-update]');
     btn.disabled = true;
-    $r('[data-asset-status]').textContent = 'Scanning the game… (about a minute)';
-    try { await api('POST', `/api/games/${S.gameId}/assets/scan`); } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
+    $r('[data-asset-status]').textContent = 'Reading the game… (about a minute)';
+    try {
+      const r = await api('POST', `/api/games/${S.gameId}/assets/${full ? 'scan' : 'update'}`);
+      if (!full && r && !r.catalog) toast(r.added?.length || r.removed?.length || r.updated?.length ? `Asset list updated: ${[r.added.length && `${r.added.length} added`, r.removed.length && `${r.removed.length} removed`, r.updated.length && `${r.updated.length} changed`].filter(Boolean).join(', ')}.` : 'The asset list is up to date.');
+    } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
     await fetchResults();
   };
   $r('[data-asset-q]').addEventListener('input', (e) => { st.q = e.target.value; clearTimeout(st.timer); st.timer = setTimeout(fetchResults, 200); });
-  $r('[data-asset-scan]').onclick = scan;
+  $r('[data-asset-update]').onclick = () => scan(false);
+  $r('[data-asset-scan]').onclick = (e) => { e.preventDefault(); scan(true); };
   root.addEventListener('click', (e) => {
     const cat = e.target.closest('[data-cat]');
     if (cat) { st.category = cat.dataset.cat; fetchResults(); }
@@ -4439,7 +4446,7 @@ function mountAssetPicker(root, { category = '', assets: chosen = [] } = {}) {
   });
   renderChosen();
   // First use on a game: build the catalog automatically so there's something to search.
-  fetchResults().then((d) => { if (!d.catalog && !d.scanning) scan(); }).catch((err) => { $r('[data-asset-status]').textContent = err.message; });
+  fetchResults().then((d) => { if (!d.catalog && !d.scanning) scan(false); }).catch((err) => { $r('[data-asset-status]').textContent = err.message; });
   // The target's category: the chip picked, else the most common category among tagged assets.
   return () => {
     const counts = {};

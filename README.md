@@ -189,9 +189,9 @@ Each department tab has a **Quality targets** section for reference images (or c
 
 **Tagging assets.** In the target dialog, pick a **category** (Characters, Level design, Props, Vehicles, UI, VFX, Animation, Audio, Materials & textures), then search the game's assets and tick the ones the target applies to. Agents get the asset names and their defining files with the target, and tasks that mention a tagged asset get that target.
 
-The asset list comes from two places:
-- **Asset files** found by scanning the repo (models, textures, prefabs, scenes, audio). This is instant.
-- **An asset catalog** Claude builds by reading the game: what's in it, named the way a player would name it, with the files that define it. This is what makes code-built games searchable. It's built the first time you search, and again whenever you press **Scan the game**.
+The asset list comes from two places, and Ballast keeps both current on its own, so there's nothing to scan before you tag a target:
+- **Asset files** in the game's latest code (models, textures, prefabs, scenes, audio), listed from git every 10 minutes. Free.
+- **An asset catalog** Claude builds by reading the game: what's in it, named the way a player would name it, with the files that define it. This is what makes code-built games searchable. Ballast builds it once in the background for each active game, then follows the game's commits. Renamed and deleted files update the list on the spot. Changes that can't touch assets (docs, tests, lockfiles) are skipped. Other changes get a short Sonnet pass over only the changed files, which adds, renames and removes assets, at most every 3 hours per game (`settings.assetRefreshHours`). Additions and removals are posted to the Feed. In the picker, **Update now** picks up the latest code right away, and **Rescan from scratch** has Claude read the whole game again. `settings.assetAutoUpdate: false` turns the background updates off.
 
 ## Department notes
 
@@ -652,6 +652,7 @@ builds/<game>/<id>/   build.log + output/
 | `src/claudedocs.mjs` | Claude Docs documents tracked as artifacts: read through the Claude Docs connector, tab by tab, as Markdown |
 | `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, accepting and writing back |
 | `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds, the critic and variant picks on rounds |
+| `src/assets.mjs` | the asset list per game (files from git and Claude's catalog), kept current as the game's commits move |
 | `src/lookdev.mjs` | the look: reference roles, the look bible (extraction, notes, picks, versions), the look kit, the critic, the note visual tickets carry |
 | `src/pipeline.mjs` | Pipeline tab: one goal per track, cycles of tickets, builds when a cycle is done, Hit/Iterate verdicts, suggested goals |
 | `src/gddtree.mjs` | GDD tree and web: subsections per section, connections between parts (feeds, needs, pulls against), breakdowns and maps from the GDD and code, notes that become GDD drafts, part levels |
