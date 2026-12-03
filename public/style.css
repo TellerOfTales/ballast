@@ -1131,6 +1131,11 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .subj-var.picked { border-color: #2a6e45; }
 .subj-varrow { margin-top: 6px; align-items: center; }
 
+/* Pipeline verdict attachments */
+.pipe-verdict.drag textarea { border-color: var(--accent); border-style: dashed; }
+.pipe-chips { padding: 0; margin-top: 6px; }
+.pipe-chips:empty { display: none; }
+
 /* ---------- Game design mode (public/design.js) ---------- */
 .dz-page { flex: 1; min-height: 0; display: grid; grid-template-columns: 220px 1fr; }
 .dz-list { border-right: 1px solid var(--line); padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; }

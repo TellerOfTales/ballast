@@ -618,8 +618,13 @@ const fmtSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1,
 function renderChips(kind) {
   const el = $(`#chips-${kind}`);
   if (!el) return;
-  el.innerHTML = S.pending[kind].map((f, i) => `<span class="chip${f.uploading ? ' uploading' : ''}">${f.isImage && !f.uploading ? `<img src="${f.url}">` : ''}${isVideoName(f.name) ? '🎬 ' : ''}${esc(f.name)}${f.uploading ? ` <span class="hint" style="display:inline;margin:0">${f.pct}% of ${fmtSize(f.size)}</span><i class="chip-bar" style="width:${f.pct}%"></i>` : ''}<button type="button" data-act="chip-remove" data-kind="${kind}" data-i="${i}" title="${f.uploading ? 'Cancel upload' : 'Remove'}">✕</button></span>`).join('')
-    + (kind === 'feed' && S.pending.feed.some((f) => isVideoName(f.name)) ? '<div class="hint chip-note">🎬 Claude reviews the video (frames plus your commentary) before the note reaches the team; the review notes and key frames go with it.</div>' : '');
+  el.innerHTML = chipsHtml(kind);
+}
+function chipsHtml(kind) {
+  if (!S.pending[kind]) return '';
+  return S.pending[kind].map((f, i) => `<span class="chip${f.uploading ? ' uploading' : ''}">${f.isImage && !f.uploading ? `<img src="${f.url}">` : ''}${isVideoName(f.name) ? '🎬 ' : ''}${esc(f.name)}${f.uploading ? ` <span class="hint" style="display:inline;margin:0">${f.pct}% of ${fmtSize(f.size)}</span><i class="chip-bar" style="width:${f.pct}%"></i>` : ''}<button type="button" data-act="chip-remove" data-kind="${kind}" data-i="${i}" title="${f.uploading ? 'Cancel upload' : 'Remove'}">✕</button></span>`).join('')
+    + (kind === 'feed' && S.pending.feed.some((f) => isVideoName(f.name)) ? '<div class="hint chip-note">🎬 Claude reviews the video (frames plus your commentary) before the note reaches the team; the review notes and key frames go with it.</div>' : '')
+    + (kind.startsWith('pipe-') && S.pending[kind].some((f) => isVideoName(f.name)) ? '<div class="hint chip-note">🎬 Claude watches the video (frames plus your commentary) before planning the next cycle.</div>' : '');
 }
 
 // Files stream straight to disk (any size, with progress), so playtest videos work like screenshots.
@@ -642,6 +647,7 @@ function sendFile(endpoint, file, onProgress) {
 
 async function upload(kind, files) {
   const g = game();
+  S.pending[kind] ||= [];
   for (const file of files) {
     const endpoint = kind === 'studio' ? '/api/studio/upload' : `/api/games/${g.id}/upload`;
     const chip = { name: file.name || 'pasted.png', uploading: true, pct: 0, size: file.size, isImage: file.type.startsWith('image/') };
@@ -5227,7 +5233,7 @@ function selectGame(id) {
 // ---------------------------------------------------------------------------
 // Pipeline: Goal → Build → Test → Verdict, one goal per track (src/pipeline.mjs).
 
-const PIPE = { data: {}, loading: {}, sig: {} };
+const PIPE = { data: {}, loading: {}, sig: {}, draft: {} }; // draft: verdict notes being written, per goal
 const PIPE_LOQ = ['L0 Greybox', 'L1 Functional', 'L2 Polished', 'L3 Ship'];
 
 async function loadPipe(gid = S.gameId) {
@@ -5306,7 +5312,7 @@ function pipeTrack(g, t) {
     <div style="margin-top:6px"><b>${esc(goal.title)}</b> <span class="pill">to ${PIPE_LOQ[goal.loq]}</span>${goal.sectionIds.map((id) => ` <span class="pill link" data-act="tree-open" data-id="${id}" title="Open it in the GDD tree">${esc(treeName(g, id))}</span>`).join('')}</div>
     ${goal.text ? `<div class="fx-text">${esc(goal.text)}</div>` : ''}
     <div class="pipe-steps">${steps.map((s, i) => `<span class="${i < stepAt ? 'done' : i === stepAt ? 'now' : ''}">${s}</span>`).join('<i>›</i>')}</div>
-    ${!c || c.status === 'planning' || goal.planning ? `<p class="hint">Planning cycle ${c?.n || 1}: a few tickets and how you'll test them…</p>` : ''}
+    ${!c || c.status === 'planning' || goal.planning ? `<p class="hint">${c?.stage ? `${esc(c.stage)} Then planning cycle ${c.n}.` : `Planning cycle ${c?.n || 1}: a few tickets and how you'll test them…`}</p>` : ''}
     ${c?.status === 'error' ? `<p style="color:var(--red)">${esc(c.error || 'Planning failed.')}</p><button class="primary small" data-act="pipe-retry" data-goal="${goal.id}">Plan it again</button>` : ''}
     ${c && c.summary ? `<div class="pipe-cycle"><b>Cycle ${c.n}</b> <span class="hint" style="display:inline;margin:0">${esc(c.summary)}</span>
       <ul class="pipe-tickets">${c.tickets.map((x) => `<li class="${x.status}"><span class="pipe-tick">${x.status === 'done' ? '✓' : x.status === 'claimed' ? '◐' : x.status === 'blocked' ? '!' : '○'}</span> <span class="link" data-act="thread-open" data-id="${x.id}">#${x.num}</span> ${esc(x.title)}${x.claimedBy && x.status === 'claimed' ? ` <span class="hint" style="display:inline;margin:0">· ${esc(x.claimedBy)}</span>` : ''}${x.part && goal.sectionIds.length > 1 ? ` <span class="hint" style="display:inline;margin:0">· ${esc(x.part.split(' › ').pop())}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
@@ -5317,8 +5323,10 @@ function pipeTrack(g, t) {
       ${c.testPlan?.length ? `<ol class="pipe-plan">${c.testPlan.map((s) => `<li>${pipeStep(s, build)}</li>`).join('')}</ol>` : ''}
       ${gyms.length ? `<div class="hint" style="margin:4px 0">Other gyms: ${gyms.map((x) => (x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : `${esc(x.name)} (${esc(x.open || '')})`)).join(' · ')}</div>` : ''}
       ${c.judge ? `<p class="hint" style="margin:6px 0"><b>Hit means:</b> ${esc(c.judge)}</p>` : ''}
-      <form class="pipe-verdict" data-goal="${goal.id}"><textarea name="notes" rows="3" placeholder="What you saw: what works, what to change…"></textarea>
-        <div class="row" style="gap:6px;margin-top:6px"><button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
+      <form class="pipe-verdict" data-goal="${goal.id}"><textarea name="notes" rows="3" data-pipe-draft="${goal.id}" placeholder="What you saw: what works, what to change… Paste or drop screenshots, videos or audio here.">${esc(PIPE.draft[goal.id] || '')}</textarea>
+        <div class="chips pipe-chips" id="chips-pipe-${goal.id}">${chipsHtml(`pipe-${goal.id}`)}</div>
+        <div class="row" style="gap:6px;margin-top:6px"><button type="button" class="icon-btn" data-act="pipe-attach" data-goal="${goal.id}" title="Attach screenshots, a playtest video or audio (a voice note, or a sound that's wrong)">${ICON_CLIP}</button><input type="file" multiple hidden data-pipe-file="${goal.id}" accept="image/*,video/*,audio/*,.txt,.md,.json,.log">
+          <button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
     <div class="row" style="margin-top:8px"><span class="grow"></span><a href="#" class="hint" data-act="pipe-stop" data-track="${t.id}">Stop this goal</a></div>
   </div>`;
 }
@@ -5368,8 +5376,41 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const v = e.submitter?.value || 'iterate';
   const notes = f.notes.value.trim();
-  if (v === 'iterate' && !notes) { toast('Say what to change, so the next cycle knows.', true); return; }
-  try { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${f.dataset.goal}/verdict`, { verdict: v, notes }); toast(v === 'hit' ? 'Hit. Set the next goal when you\'re ready.' : 'Planning the next cycle from your notes…'); } catch (err) { fail(err); }
+  const kind = `pipe-${f.dataset.goal}`;
+  const files = S.pending[kind] || [];
+  if (files.some((x) => x.uploading)) { toast('Wait for the upload to finish (or remove it).', true); return; }
+  if (v === 'iterate' && !notes && !files.length) { toast('Say what to change (or attach what you saw), so the next cycle knows.', true); return; }
+  try {
+    await api('POST', `/api/games/${S.gameId}/pipeline/goals/${f.dataset.goal}/verdict`, { verdict: v, notes, attachments: files.map(({ name, path, url }) => ({ name, path, url })) });
+    delete PIPE.draft[f.dataset.goal];
+    S.pending[kind] = [];
+    toast(v === 'hit' ? 'Hit. Set the next goal when you\'re ready.' : files.some((x) => isVideoName(x.name)) ? 'Claude watches your video, then plans the next cycle…' : 'Planning the next cycle from your notes…');
+  } catch (err) { fail(err); }
+});
+// Attaching to a verdict: the clip button, paste into the notes, or drop on the form.
+const pipeForm = (el) => el?.closest?.('.pipe-verdict');
+document.addEventListener('input', (e) => { const g = e.target.dataset?.pipeDraft; if (g) PIPE.draft[g] = e.target.value; });
+document.addEventListener('paste', (e) => {
+  const f = pipeForm(e.target);
+  const files = [...(e.clipboardData?.files || [])];
+  if (!f || !files.length) return;
+  e.preventDefault();
+  upload(`pipe-${f.dataset.goal}`, files);
+});
+document.addEventListener('dragover', (e) => { const f = pipeForm(e.target); if (f) { e.preventDefault(); f.classList.add('drag'); } });
+document.addEventListener('dragleave', (e) => { const f = pipeForm(e.target); if (f && !f.contains(e.relatedTarget)) f.classList.remove('drag'); });
+document.addEventListener('drop', (e) => {
+  const f = pipeForm(e.target);
+  if (!f) return;
+  e.preventDefault();
+  f.classList.remove('drag');
+  upload(`pipe-${f.dataset.goal}`, [...e.dataTransfer.files]);
+});
+document.addEventListener('change', (e) => {
+  const g = e.target.dataset?.pipeFile;
+  if (!g) return;
+  upload(`pipe-${g}`, [...e.target.files]);
+  e.target.value = '';
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
@@ -6090,6 +6131,7 @@ const ACTIONS = {
   },
   'more': (_, el) => { el.previousElementSibling.classList.remove('clamp'); el.remove(); },
   'img-zoom': (_, el) => modal({ title: el.alt || 'Image', wide: true, body: `<img class="viewer-img" src="${el.src}">` }),
+  'pipe-attach': (d) => $(`[data-pipe-file="${d.goal}"]`)?.click(),
   'chip-remove': (d) => { const [f] = S.pending[d.kind].splice(Number(d.i), 1); f?.cancel?.(); renderChips(d.kind); },
 };
 

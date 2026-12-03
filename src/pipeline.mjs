@@ -10,7 +10,10 @@
 //   passes its own verdict once the build works.
 // - Funnel: while a goal is active, only its current cycle's tickets are taken (plus urgent ones and
 //   work the director asked for directly), and the automatic ticket makers stay quiet (funnel.mjs).
-import { db, save, uid } from './store.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { db, save, uid, attachmentsDir } from './store.mjs';
+import * as video from './video.mjs';
 import { changed } from './bus.mjs';
 import * as claude from './claude.mjs';
 import * as orch from './orchestrator.mjs';
@@ -66,7 +69,7 @@ const goalOf = (game, id) => { const p = state(game); return Object.values(p.tra
 export const activeGoals = (game) => (game?.pipeline?.on === false ? [] : Object.values(game?.pipeline?.tracks || {}).map((t) => t.goal).filter((g) => g && g.status === 'active'));
 export const active = (game) => activeGoals(game).length > 0;
 const cycleOf = (goal) => goal?.cycles?.at(-1) || null;
-function post(game, text) { orch.feedPost(game.id, { kind: 'system', from: 'Pipeline', text }); }
+function post(game, text, attachments = []) { orch.feedPost(game.id, { kind: 'system', from: 'Pipeline', text, ...(attachments.length ? { attachments } : {}) }); }
 function account() {
   return db.accounts.filter((a) => a.loggedIn && !(a.limitedUntil > Date.now()) && !a.authBroken && orch.utilization(a) * 100 < (db.settings.limitGuardPct || 95)).sort(pace.compareAccounts)[0] || null;
 }
@@ -196,16 +199,44 @@ const CYCLE_SCHEMA = {
   },
 };
 
-function planCycle(game, goal, { notes = '' } = {}) {
+// What the director attached to a verdict, made readable for the planner: images it opens itself,
+// videos watched (frames pulled, commentary transcribed, Claude's timestamped review with key
+// frames), audio transcribed as a voice note or kept as a sound reference.
+async function digestMedia(game, goal, cycle, media, notes) {
+  const images = [];
+  const parts = [];
+  for (const a of media) {
+    if (/\.(png|jpe?g|gif|webp)$/i.test(a.name)) images.push(a.path);
+    else if (video.isVideo(a.name)) {
+      cycle.stage = `Watching your video ${a.name}…`;
+      changed();
+      try {
+        const r = await video.reviewOne(game, a, notes, uid('vid'));
+        const mm = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+        parts.push(`Video ${a.name} (${mm(r.duration)}), watched frame by frame${r.transcript.length ? ' against the director\'s commentary' : ''}:\n${r.out.summary}\n${r.out.items.map((i) => `- [${mm(i.t)}] ${i.title}: ${i.detail}${i.frame ? ` (frame ${path.join(path.dirname(r.frames[0]?.path || ''), i.frame)})` : ''}`).join('\n')}${r.transcript.length ? `\nWhat they said while playing (speech recognition):\n${r.transcript.map((x) => `[${mm(x.start)}] ${x.text}`).join('\n').slice(0, 5000)}` : ''}`);
+        for (const i of r.out.items) { const f = r.frames.find((x) => x.file === i.frame); if (f && images.length < 24) images.push(f.path); }
+      } catch (err) { parts.push(`Video ${a.name}: couldn't be reviewed (${err.message}).`); }
+    } else if (video.isAudio(a.name)) {
+      cycle.stage = `Listening to ${a.name}…`;
+      changed();
+      parts.push((await video.audioNote(game, a)).text);
+    } else parts.push(`${a.name}: a file (${a.path}); open it if it helps.`);
+  }
+  cycle.stage = null;
+  return { images, text: parts.join('\n\n') };
+}
+
+function planCycle(game, goal, { notes = '', media = [] } = {}) {
   const key = `${game.id}:plan:${goal.id}`;
   if (busy.has(key)) return;
   busy.add(key);
   const n = (cycleOf(goal)?.n || 0) + 1;
-  const cycle = { n, status: 'planning', startedAt: Date.now(), taskIds: [], notesIn: notes };
+  const cycle = { n, status: 'planning', startedAt: Date.now(), taskIds: [], notesIn: notes, mediaIn: media };
   goal.cycles.push(cycle);
   changed();
   (async () => {
     const acct = must(account(), 'No account free.');
+    const seen = media.length ? await digestMedia(game, goal, cycle, media, notes) : { images: [], text: '' };
     const { files } = await gdd.pullLatest(game).catch(() => ({ files: [] }));
     const size = state(game).cycleSize || 6;
     const open = db.tasks.filter((t) => t.gameId === game.id && ['open', 'blocked'].includes(t.status)).map((t) => `#${t.num} [${t.status}${(t.priority ?? 1) >= 3 ? ', urgent' : ''}] ${t.title}`).slice(-150).join('\n');
@@ -216,7 +247,7 @@ function planCycle(game, goal, { notes = '' } = {}) {
     const { result } = await claude.runQuick({
       account: acct,
       cwd: game.repoPath,
-      args: ['--model', db.settings.pipelineModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', gdd.gddDirOf(game), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(CYCLE_SCHEMA)],
+      args: ['--model', db.settings.pipelineModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', gdd.gddDirOf(game), ...(media.length ? ['--add-dir', attachmentsDir(game.id)] : []), ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(CYCLE_SCHEMA)],
       prompt: `${game.subdir ? `This game's own folder is ${game.subdir}/.\n\n` : ''}Plan cycle ${n} of the ${goal.track} goal for "${game.name}":
 "${goal.title}" to ${LEVELS[goal.loq]}. ${goal.text}
 ${secs ? `\nThe GDD parts it covers (give each new ticket the id of the part it develops):\n${secs}\n` : ''}${stage ? `\nThe ${tr.label.toLowerCase()} track is at the ${stage.label} stage: ${stage.hint}\n` : ''}
@@ -225,7 +256,7 @@ When a system is easier to judge on its own than inside the whole game, one tick
 Then write the test plan the director follows on the build (how to get there, keys, gym links, what to try${DELIVER[goal.track] ? ', what to look at or listen to on the card' : ''}) and what decides whether the goal is hit. Where a part it changes is connected to other systems (see "Connected" above), end the plan with a step that checks the neighbours: a stretch of play where the changed system and the ones it feeds or pulls against meet. The director plays the BUILT game from Ballast's Play button, not a dev server: never tell them to run npm or any command. For a web game, name pages and options as paths inside the build written in backticks, e.g. \`tunnel.html?play&survival=fast\` (they become links to the build).
 
 GDD: ${files.join(', ') || '(none found)'}.
-${prev ? `Earlier cycles:\n${prev}\n` : ''}${notes ? `\nThe director's notes after playing the last cycle's build (this cycle answers them first):\n${notes}\n` : ''}
+${prev ? `Earlier cycles:\n${prev}\n` : ''}${notes || media.length ? `\nThe director's notes after playing the last cycle's build (this cycle answers them first):\n${notes || '(no words: see what they attached)'}\n` : ''}${seen.images.length ? `\nScreenshots and frames they attached: open every one with Read and see what they point at:\n${seen.images.map((p) => `- ${p}`).join('\n')}\n` : ''}${seen.text ? `\nWhat else they attached:\n${seen.text}\n` : ''}${media.length ? `\nThe agents working the tickets ${game.runner === 'cloud' ? "can't open these files" : 'get the file paths, but may not open them'}: put what matters from the attachments in each ticket's detail in words (what is wrong where, what it should look or sound like).\n` : ''}
 Open tickets:
 ${open || '(none)'}${jungledocs.forRun(game).text}`,
     });
@@ -237,7 +268,8 @@ ${open || '(none)'}${jungledocs.forRun(game).text}`,
       if (t) { Object.assign(t, { goalId: goal.id, cycle: n }); if (t.status === 'blocked') orch.updateTask(t.id, { status: 'open' }); ids.push(t.id); }
     }
     for (const x of (out.tasks || []).slice(0, Math.max(0, size - ids.length))) {
-      const t = orch.addTask(game.id, { title: x.title.trim().slice(0, 200), detail: `${x.detail}\n\nPipeline: ${goal.track} goal "${goal.title}" (to ${LEVELS[goal.loq]}), cycle ${n}.`, createdBy: 'Pipeline' });
+      const files = media.length && game.runner !== 'cloud' ? `\n\nWhat the director attached after playing cycle ${n - 1} (open the ones that bear on this ticket):\n${[...media.map((a) => a.path), ...seen.images.filter((p) => !media.some((a) => a.path === p))].map((p) => `- ${p}`).join('\n')}` : '';
+      const t = orch.addTask(game.id, { title: x.title.trim().slice(0, 200), detail: `${x.detail}${files}\n\nPipeline: ${goal.track} goal "${goal.title}" (to ${LEVELS[goal.loq]}), cycle ${n}.`, createdBy: 'Pipeline' });
       Object.assign(t, { goalId: goal.id, cycle: n });
       const part = gddtree.nodeOf(game, x.part) || (goal.sectionIds.length === 1 && gddtree.nodeOf(game, goal.sectionIds[0]));
       if (part) Object.assign(t, { featureId: part.section.id, level: goal.loq, ...(part.sub ? { subId: part.sub.id } : {}) });
@@ -247,7 +279,7 @@ ${open || '(none)'}${jungledocs.forRun(game).text}`,
     const nums = ids.map((id) => `#${db.tasks.find((t) => t.id === id)?.num}`).join(', ');
     post(game, `${goal.title}, cycle ${n}: ${cycle.summary}\nTickets: ${nums || 'none'}. When they're done, Ballast builds and you play it.`);
     setTimeout(() => orch.wakeIdle(game.id), 300);
-  })().catch((err) => { cycle.status = 'error'; cycle.error = err.message; }).finally(() => { busy.delete(key); save(); changed(); });
+  })().catch((err) => { cycle.status = 'error'; cycle.error = err.message; cycle.stage = null; }).finally(() => { busy.delete(key); save(); changed(); });
 }
 
 // The cycle's tickets are done: build, then wait for the verdict (or pass it, on an auto track).
@@ -271,13 +303,17 @@ async function finishCycle(game, goal, cycle) {
   post(game, `${goal.title}, cycle ${cycle.n} is ready to play${build ? ` (build ${build.commit || ''})` : ' (no build command: set one on the Builds tab to get a build here)'}. Pipeline tab: play it, then say Hit or Iterate.`);
 }
 
-export function verdict(gameId, goalId, { verdict: v, notes = '', auto = false } = {}) {
+export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = [], auto = false } = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
   const goal = must(goalOf(game, goalId), 'Unknown goal');
   const cycle = must(cycleOf(goal), 'No cycle yet.');
   must(['hit', 'iterate'].includes(v), 'Hit or iterate?');
   notes = String(notes || '').trim().slice(0, 6000);
-  Object.assign(cycle, { status: 'judged', verdict: v, verdictNotes: notes, judgedAt: Date.now() });
+  const dir = path.resolve(attachmentsDir(game.id)) + path.sep;
+  const media = (Array.isArray(attachments) ? attachments : []).slice(0, 12)
+    .filter((a) => a?.path && path.resolve(a.path).startsWith(dir) && fs.existsSync(a.path))
+    .map((a) => ({ name: path.basename(String(a.name || a.path)), path: path.resolve(a.path), url: String(a.url || '') }));
+  Object.assign(cycle, { status: 'judged', verdict: v, verdictNotes: notes, verdictMedia: media, judgedAt: Date.now() });
   if (v === 'hit') {
     goal.status = 'hit';
     goal.hitAt = Date.now();
@@ -288,11 +324,11 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', auto = false }
     const t = state(game).tracks[goal.track];
     t.done.push(goal);
     t.goal = null;
-    post(game, `${auto ? 'Passed' : 'Hit'}: "${goal.title}" at ${LEVELS[goal.loq]} after ${goal.cycles.length} cycle${goal.cycles.length > 1 ? 's' : ''}.${notes && !auto ? ` ${notes}` : ''} Set the next ${goal.track} goal on the Pipeline tab.`);
+    post(game, `${auto ? 'Passed' : 'Hit'}: "${goal.title}" at ${LEVELS[goal.loq]} after ${goal.cycles.length} cycle${goal.cycles.length > 1 ? 's' : ''}.${notes && !auto ? ` ${notes}` : ''} Set the next ${goal.track} goal on the Pipeline tab.`, media);
   } else {
-    must(notes, 'Say what to change for the next cycle.');
-    post(game, `${goal.title}, cycle ${cycle.n}: iterate. Planning cycle ${cycle.n + 1} from your notes.`);
-    planCycle(game, goal, { notes });
+    must(notes || media.length, 'Say what to change for the next cycle (or attach what you saw).');
+    post(game, `${goal.title}, cycle ${cycle.n}: iterate. ${notes ? `${notes}\n` : ''}Planning cycle ${cycle.n + 1} from your notes${media.length ? ` and ${media.length} attachment${media.length > 1 ? 's' : ''}${media.some((a) => video.isVideo(a.name)) ? ' (Claude watches the video first)' : ''}` : ''}.`, media);
+    planCycle(game, goal, { notes, media });
   }
   save(); changed();
   setTimeout(() => orch.wakeIdle(game.id), 300);
@@ -320,7 +356,7 @@ export function retryCycle(gameId, goalId, { fix = false } = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
   const goal = must(goalOf(game, goalId), 'Unknown goal');
   const c = must(cycleOf(goal), 'No cycle yet.');
-  if (c.status === 'error') { goal.cycles.pop(); planCycle(game, goal, { notes: c.notesIn || '' }); return publicPipeline(game); }
+  if (c.status === 'error') { goal.cycles.pop(); planCycle(game, goal, { notes: c.notesIn || '', media: c.mediaIn || [] }); return publicPipeline(game); }
   if (fix && c.status === 'build-failed') {
     const b = db.builds.find((x) => x.id === c.buildId);
     const t = orch.addTask(game.id, { title: `[tech] Fix the build for ${goal.title}`, detail: `The cycle ${c.n} build failed${b?.error ? `: ${b.error}` : ''}. Read the build log (${b?.logFile || 'Builds tab'}), fix the cause, and keep the build passing.`, createdBy: 'Pipeline' });

@@ -125,6 +125,25 @@ ${context(game)}`,
   return { duration, frames, transcript, heard, out, account: acct.name };
 }
 
+export const isAudio = (name) => /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|aiff?|wma)$/i.test(name || '');
+
+// An audio file the director attached: a voice note (transcribed with local Whisper) or a sound
+// clip (no speech: a reference for how something should or shouldn't sound).
+export async function audioNote(game, att) {
+  const { duration } = await probe(att.path).catch(() => ({ duration: 0 }));
+  const len = duration ? ` (${mmss(duration)})` : '';
+  if (!whisper.info().installed) return { speech: false, text: `${att.name}${len}: an audio clip (local Whisper isn't set up, so any speech in it wasn't transcribed).` };
+  const wav = path.join(attachmentsDir(game.id), `${path.basename(att.path)}-${uid('a')}.wav`);
+  try {
+    await run('ffmpeg', ['-v', 'error', '-y', '-i', att.path, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav]);
+    const said = await whisper.transcribeFile(wav, { prompt: `${game.name}: the director's notes after a playtest.` });
+    if (said.length && !said.unreliable) return { speech: true, text: `Voice note ${att.name}${len}, transcribed (speech recognition, may have mistakes):\n${said.map((s) => `[${mmss(s.start)}] ${s.text}`).join('\n').slice(0, 6000)}` };
+    return { speech: false, text: `${att.name}${len}: a sound clip with no speech in it, so a reference for how something sounds (or should not).` };
+  } catch (err) {
+    return { speech: false, text: `${att.name}${len}: an audio clip (couldn't transcribe it: ${err.message}).` };
+  } finally { fs.rmSync(wav, { force: true }); }
+}
+
 // Called instead of postNote when a note carries videos: the video shows in the feed right away,
 // the note follows once it's been reviewed.
 export function postWithReview(gameId, body) {
