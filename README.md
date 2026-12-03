@@ -530,6 +530,36 @@ Ballast keeps the GDD as numbered Markdown versions (`~/.ballast/gdd/<game>/`) a
 - **Accept.** Untick what you don't want, then accept. The edits are applied to the current version and saved as the next one, then written back where the GDD lives: into the Claude Docs doc through the connector (the card reports which edits landed), or as an urgent `[docs]` ticket that commits them to the repo's GDD files (or to `gdd/GDD.md` when the GDD lives only in Ballast). A read-only claude.ai page can't be written to. The GDD re-evaluation then brings the board in line.
 - **Notes that change the design.** When triage finds that a Feed note changes the design (a rule, number, system, content or goal), it also starts a GDD draft for your review, so the GDD keeps up with what you decide while playing. The GDD tab's count shows drafts waiting for you.
 
+## Game design: working an idea out with Claude
+
+**Game design** in the sidebar is where you talk an idea through with Claude before (or after) it's a game. The conversation is on the left. The design it builds is on the right, and you can edit all of it. An idea doesn't need a game or a repo.
+
+- **A design partner, not a generator.** Each message goes to the account with the most weekly room (Opus by default; Sonnet or Fable in the Model menu), and the reply appears as it's written. Claude is briefed to push back: it says plainly when an idea is weak, generic or works against the players you're targeting, asks at most two or three questions at a time, names the gaps, and recommends rather than listing options. It can search the web for comparable games. It changes no files.
+- **Changes are buttons.** A reply can end with proposed changes ("Add mechanic: Grapple", "Teach Timing in beat 1"). Nothing changes until you press **Apply** on one or **Apply all**; **✕** dismisses one. Claude also records what you decided in your message as changes to apply. If you edit the design by hand, Claude sees what you changed before its next reply. **Undo** steps back through both kinds of change.
+- **The design:**
+  - **Pitch:** the game in one line, the fantasy, and constraints (platform, session length, scope).
+  - **Players:** a weight for each of Bartle's four types (Achievers, Explorers, Socializers, Killers), shown as shares. Each type has a reason, a pick of Bartle's eight subtypes, and a line for who the game is not for.
+  - **Core loop:** loops at the moment, encounter, session and meta scales. Each one names its one skill, its steps (act, see, get, want next) and the player types it serves, and one is marked as the core loop.
+  - **Mechanics:** what the player does, how it works, the numbers that tune it, and a role: core, supporting, candidate or cut.
+  - **Skills:** the skills the game trains and tests, in Rational Game Design terms (motor, perception, decision, knowledge, social). The **skill matrix** shows which mechanic trains which skill: click a cell to cycle mainly (●), also (○) and none.
+  - **Progression and mastery:** beats in play order, with the mechanics each one introduces and combines and what's new in it. Each beat has a challenge and an expected mastery from 1 to 10, drawn as a **mastery curve** with the flow channel. A second table shows where each skill is taught, practised and mastered: click a cell to cycle.
+- **Gaps.** Ballast checks the design every time it changes, without a model, and lists what's missing at the top:
+  - a type you target that no loop or mechanic serves;
+  - a mix that tries to serve everyone equally, or Killers next to Socializers with nothing protecting them;
+  - a loop with no skill, or a mechanic that trains none;
+  - a skill no mechanic trains, one tested before it's taught, or one never mastered;
+  - a mechanic combined before it's introduced, or never introduced at all;
+  - too many mechanics in one beat, and challenge spikes.
+
+  Claude sees the same list. Open questions, from Claude or added by you, sit there too until you mark them **Settled** or dismiss them.
+- **Carrying it on.**
+  - Attach a design to a game with the **Game** menu. It then also shows as the **Design** view in that game's GDD tab, and Claude can read the game's files and current GDD.
+  - **Send to the GDD** turns the design into a normal GDD draft (players, loop, mechanics, progression and skills, with the tables) that you review and accept as usual. Nothing reaches the doc until you accept. A game with no GDD anywhere gets the design as its first version. If the GDD lives elsewhere, import it first.
+  - **Make it a game** (on a design with no game) opens New game with the name and a brief written from the design, and attaches the design to the new game.
+  - **Copy as Markdown** and **Download** export it.
+
+Designs live in `~/.ballast/designs/<id>/`: `design.json` holds the design and its conversation, and `history.json` holds the undo steps.
+
 ## The director's workbench
 
 Ballast is built around how a director makes a game: play, notice, write a note, get one specific thing tweaked, play again. These are the places to do that on one thing at a time.
@@ -559,6 +589,7 @@ The **Pipeline** tab is where a game is directed, and the tab a game opens on. W
 - **Small cycles.** Ballast plans each cycle: about six tickets, how you'll test it, and what *hit* means. While a goal is active, **only its cycle's tickets are worked**, and the other ticket makers (roadmap stocking, the GDD check, the level audit, away work) stay quiet. Urgent tickets and repo work still go through. Tickets that aren't in a cycle are listed under *Waiting for a cycle*, where **Add to Gameplay** pulls one in.
 - **A build.** When the cycle's tickets are done, Ballast builds the game. If the build fails: **Have an agent fix it** or **Try the build again**.
 - **Test and verdict.** Play the build from the card (with the test plan and any ready gyms beside it), then **Hit** (the goal is reached; its sections move to that level) or **Iterate** (your notes become the next cycle's tickets).
+- **Show, don't just tell.** Attach screenshots, a playtest video or audio to a verdict: the clip button, paste into the notes, or drop on the form. Before planning, Claude watches a video (key frames plus your commentary, transcribed), transcribes a voice note, or keeps a clip with no speech as a reference for how something sounds. The planner looks at the images and frames and writes what matters into each ticket in words, since cloud agents can't open the files. Tickets for a local game also get the file paths. Iterate needs notes or an attachment.
 - **Review per track.** Each track is *You judge* or *Passes on its own*. Tech passes on its own by default: a cycle that builds is marked hit without you.
 - **Stages for art and audio.** Art runs Look development → Characters → Environments → Interactables → UI → Assets; Audio runs Priorities → Direction → Sounds. The stage strip on the card shows where the track is (click a stage to move it). Suggestions stay in the current stage and say when it looks done. Art and audio tickets publish what they made (images, sounds, the priorities document), and the card shows it under **Look and listen** beside the build.
 - **Gyms.** When a system is easier to judge on its own, a cycle can include a gym ticket, and the test plan links it. For web games a gym is a page inside the build (`gyms/hunger.html`), so every build links its gyms: on the Builds tab, on the Pipeline card, and in the GDD tree.
@@ -577,7 +608,7 @@ The GDD tab opens on **Tree**: every section of the GDD (the roadmap breakdown),
 - **The web.** The **Web** view draws every part and connection as a map: colour by track, size by level, a dashed halo on parts in an active goal. An arrow means *feeds*, a dashed arrow *needs*, a dotted line *pulls against*. Click a part to light up its neighbours and open it beside the map; drag to move around, scroll to zoom, **Fit** to see it all.
 - **What the connections change.** Goal suggestions build what a part needs before the part. A note on a part asks the GDD draft to check what that part feeds and pulls against, and to edit those too where the change ripples. Cycle test plans end with a step that plays the changed system against its neighbours.
 - **Make this a goal** starts a Pipeline goal on that part, one level above where it stands. **Ask for a gym** asks for a gym for just that part.
-- The other views: **Web** (above), **Document** (versions, drafts, the full text), **Gates** (production gates per section), **Roadmap** and **Gameplay Loop**.
+- The other views: **Web** (above), **Document** (versions, drafts, the full text), **Design** (the design attached to the game, see Game design), **Gates** (production gates per section), **Roadmap** and **Gameplay Loop**.
 
 ## Focus
 
@@ -637,6 +668,7 @@ games/<id>/feed.jsonl game feed; attachments/ holds pasted images
 agents/<id>/          transcript.jsonl, system prompt and MCP config
 artifacts/<game>/     published artifacts
 look/<game>/          the look bible, bible.md and every version
+designs/<id>/         game design mode: design.json (design + conversation), history.json (undo)
 builds/<game>/<id>/   build.log + output/
 ```
 
@@ -651,6 +683,8 @@ builds/<game>/<id>/   build.log + output/
 | `src/jungledocs.mjs` | Jungle Engine docs: daily copy by page hash, change summaries, games checked against changes, docs for runs and agents |
 | `src/claudedocs.mjs` | Claude Docs documents tracked as artifacts: read through the Claude Docs connector, tab by tab, as Markdown |
 | `src/gddedit.mjs` | GDD tab: GDD versions, feedback drafts with clarifying questions, accepting and writing back |
+| `src/design.mjs` | Game design mode: designs (players, loops, mechanics, skills, beats), the conversation and its proposed changes, Ballast's own gap checks, undo, Markdown, sending to the GDD, a game brief |
+| `public/design.js` | the Game design page and the GDD tab's Design view |
 | `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds, the critic and variant picks on rounds |
 | `src/assets.mjs` | the asset list per game (files from git and Claude's catalog), kept current as the game's commits move |
 | `src/lookdev.mjs` | the look: reference roles, the look bible (extraction, notes, picks, versions), the look kit, the critic, the note visual tickets carry |

@@ -193,6 +193,9 @@ function renderSide() {
     </button>
     <button class="game-link studio-link${S.view === 'inbox' ? ' active' : ''}" data-act="inbox">
       <span class="gname">Director's Inbox</span>${questions ? `<span class="badge">${questions}</span>` : '<span class="hint" style="margin:0">empty</span>'}
+    </button>
+    <button class="game-link studio-link${S.view === 'design' ? ' active' : ''}" data-act="design">
+      <span class="gname">Game design</span><span class="hint" style="margin:0">ideas</span>
     </button>` + (games.length ? games.map((g) => {
     const agents = agentsOf(g.id);
     const unread = S.unread[g.id] || 0;
@@ -270,6 +273,10 @@ function renderHead() {
     const h = openInterventions().length;
     $('#ghead').innerHTML = `<div><h1>Director's Inbox</h1><span class="hint" style="margin:0">Questions from every agent on every game, and blocked tickets that need a person. Agents never wait on questions: each one is working on the assumption shown, and your answer goes straight back to it.</span></div>
       <span class="spacer"></span>${h ? `<span class="pill error">${h} need${h === 1 ? 's' : ''} you</span>` : ''}<span class="pill ${n ? 'limited' : ''}">${n} question${n === 1 ? '' : 's'}</span>`;
+    return;
+  }
+  if (S.view === 'design') {
+    $('#ghead').innerHTML = '<div><h1>Game design</h1><span class="hint" style="margin:0">Work an idea out with Claude: who it\'s for, the core loop, the mechanics, how they\'re introduced and combined, and the skills the game trains.</span></div>';
     return;
   }
   if (S.view === 'studio') {
@@ -380,6 +387,11 @@ function buildShell() {
     v.innerHTML = '<div class="scroll pad" style="flex:1" id="inbox"></div>';
     return;
   }
+  if (S.view === 'design') {
+    v.innerHTML = designShell();
+    renderDesignPage();
+    return;
+  }
   if (isDept(S.tab)) {
     // The note box sits outside the live-rendered parts so typing survives state updates.
     const label = S.st.disciplines.find((d) => d.id === S.tab)?.label || S.tab;
@@ -444,6 +456,10 @@ function buildShell() {
         v.innerHTML = nav + '<div class="scroll pad loops" style="flex:1" id="loops"></div>';
         delete LOOPS.data[g.id];
         renderLoops();
+      } else if (gv === 'design') {
+        v.innerHTML = nav + gameDesignShell();
+        DZ.list = null; // fresh each time the view opens
+        renderGameDesign();
       } else {
         v.innerHTML = nav + '<div class="scroll pad" style="flex:1" id="gddtree"></div>';
         renderTree(true);
@@ -515,6 +531,7 @@ function buildShell() {
 const shellKey = () => S.view === 'setup' ? `setup|${S.setupStep || 0}` : S.view === 'studio'
   ? `studio|${S.st.games.map((g) => g.id + g.name + statusOf(g)).join()}|${S.st.accounts.length > 0}|${S.st.accounts.some((a) => a.loggedIn)}`
   : S.view === 'inbox' ? `inbox|${S.st.accounts.length > 0}`
+  : S.view === 'design' ? `design|${S.st.accounts.length > 0}`
     : `${S.gameId}|${S.tab}|${S.tab === 'gdd' ? S.gddView : ''}|${S.tab === 'settings' ? statusOf(game()) : ''}|${S.st.accounts.length > 0}|${!!game()}|${!game() && S.st.accounts.some((a) => a.loggedIn)}`;
 
 function renderLive() {
@@ -525,6 +542,7 @@ function renderLive() {
   if (S.view === 'setup') return renderSetup();
   if (S.view === 'studio') return renderStudio();
   if (S.view === 'inbox') return renderInbox();
+  if (S.view === 'design') return; // the page redraws on its own design events
   if (!game()) return;
   if (isDept(S.tab)) return renderDept(S.tab);
   switch (S.tab) {
@@ -4786,14 +4804,15 @@ function editAccountModal(id) {
   });
 }
 
-function newGameModal() {
+// prefill: { name, brief, onCreated(game) } when a game starts from a design (public/design.js).
+function newGameModal(prefill = {}) {
   modal({
     title: 'New game',
     body: `<label class="field"><span>Start from</span><select name="start" id="ng-start">
         <option value="jungle">A new Jungle Engine game (the engine's starter)</option>
         <option value="repo">A repo or folder I already have</option>
       </select></label>
-      <label class="field"><span>Name</span><input name="name" id="ng-name" placeholder="e.g. Dark Territory"></label>
+      <label class="field"><span>Name</span><input name="name" id="ng-name" placeholder="e.g. Dark Territory" value="${esc(prefill.name || '')}"></label>
       <div data-start="jungle">
         <div id="ng-jcheck" class="ng-jcheck"><p class="hint">Checking this PC for the engine…</p></div>
         <label class="field"><span>Save it in</span><select name="jwhere" id="ng-jwhere">
@@ -4833,7 +4852,7 @@ function newGameModal() {
       </div>
       </div>
       <label class="field"><span>Agents</span>${S.st.accounts.map((a) => `<label class="check" style="margin-bottom:6px"><input type="checkbox" name="acc:${a.id}" ${a.loggedIn ? 'checked' : ''}><span>${esc(a.name)} <span class="hint" style="display:inline">${esc(a.email || (a.loggedIn ? '' : 'not logged in'))}</span></span></label>`).join('')}</label>
-      <label class="field"><span>Game brief (optional)</span><textarea name="brief" rows="4" placeholder="Genre, pillars, platform, art direction…"></textarea></label>
+      <label class="field"><span>Game brief (optional)</span><textarea name="brief" rows="${prefill.brief ? 8 : 4}" placeholder="Genre, pillars, platform, art direction…">${esc(prefill.brief || '')}</textarea>${prefill.brief ? '<small>Written from the design. The design is attached to the new game, so you can send it to the GDD from there.</small>' : ''}</label>
       <label class="check" data-start="repo" hidden><input type="checkbox" name="survey" checked><span>If the repo already has work in it, have the lead agent survey it first<br><span class="hint" style="margin:0">Reads the code and history, suggests a brief and fills the board. Use Sessions on an agent to continue Claude conversations you already had in this repo.</span></span></label>`,
     actions: [{ label: 'Cancel' }, {
       label: 'Create', kind: 'primary', onClick: async (root) => {
@@ -4842,6 +4861,7 @@ function newGameModal() {
         if (f.start === 'jungle' && f.jwhere === 'repo') {
           const g = await api('POST', '/api/jungle/repo-games', { name: f.name, id: f.jid, folder: f.gamesFolder, tagline: f.tagline, brief: f.brief, accountIds });
           S.st = await api('GET', '/api/state');
+          await prefill.onCreated?.(g);
           selectGame(g.id);
           toast('Game folder made. Checking it, then opening the pull request; the feed reports each step.');
           return;
@@ -4852,6 +4872,7 @@ function newGameModal() {
             github: f.ghrepo?.trim() ? { repo: f.ghrepo.trim() } : null,
           });
           S.st = await api('GET', '/api/state');
+          await prefill.onCreated?.(g);
           selectGame(g.id);
           toast('Project made. Installing the engine; the feed reports each step.');
           return;
@@ -4861,6 +4882,7 @@ function newGameModal() {
           brief: f.brief, survey: f.survey, accountIds,
         });
         S.st = await api('GET', '/api/state');
+        await prefill.onCreated?.(g);
         selectGame(g.id);
       },
     }],
@@ -5365,7 +5387,7 @@ document.addEventListener('change', async (e) => {
 
 const TREE = { sel: {}, open: {}, sig: {} };
 const onView = (v) => S.tab === 'gdd' && (S.gddView || 'tree') === v;
-const GDD_VIEWS = [['tree', 'Tree'], ['web', 'Web'], ['doc', 'Document'], ['sections', 'Gates'], ['roadmap', 'Roadmap'], ['loops', 'Gameplay Loop']];
+const GDD_VIEWS = [['tree', 'Tree'], ['web', 'Web'], ['doc', 'Document'], ['design', 'Design'], ['sections', 'Gates'], ['roadmap', 'Roadmap'], ['loops', 'Gameplay Loop']];
 const AREA_TRACK = { gameplay: 'gameplay', design: 'gameplay', level: 'gameplay', ui: 'gameplay', art: 'art', audio: 'audio', backend: 'tech', tech: 'tech' };
 const LOQ_SHORT = ['L0', 'L1', 'L2', 'L3'];
 
@@ -5754,7 +5776,7 @@ document.addEventListener('change', async (e) => {
 });
 
 function openTab(tab) {
-  if (['sections', 'roadmap', 'loops', 'tree', 'web', 'doc'].includes(tab)) { S.gddView = tab; store('gddView', tab); tab = 'gdd'; }
+  if (['sections', 'roadmap', 'loops', 'tree', 'web', 'doc', 'design'].includes(tab)) { S.gddView = tab; store('gddView', tab); tab = 'gdd'; }
   S.tab = tab;
   store('tab', tab);
   renderLive();
@@ -6091,7 +6113,7 @@ $('#open-settings').onclick = globalSettingsModal;
 // Phone layout: the sidebar is a drawer; picking anything in it closes it.
 $('#menu-btn').onclick = () => document.body.classList.toggle('side-open');
 $('#side-scrim').onclick = () => document.body.classList.remove('side-open');
-$('#side').addEventListener('click', (e) => { if (e.target.closest('[data-act="game"], [data-act="studio"], [data-act="inbox"], #open-settings, #new-game')) document.body.classList.remove('side-open'); });
+$('#side').addEventListener('click', (e) => { if (e.target.closest('[data-act="game"], [data-act="studio"], [data-act="inbox"], [data-act="design"], #open-settings, #new-game')) document.body.classList.remove('side-open'); });
 
 setInterval(() => {
   for (const el of $$('[data-since]')) el.textContent = el.dataset.since && el.dataset.since !== 'null' ? dur(Date.now() - Number(el.dataset.since)) : '';
@@ -6156,6 +6178,7 @@ window.addEventListener('blur', pointerReleased);
 function handleEvent(ev) {
   if (ev.type === 'state') return refresh();
   if (ev.type === 'loops') return loopsChanged(ev.gameId);
+  if (ev.type === 'design' || ev.type === 'design-live') return designEvent(ev);
   if (ev.type === 'thread' || ev.type === 'thread-live') {
     const list = $(`#thread-msgs[data-task="${ev.taskId}"]`);
     if (!list) return;
