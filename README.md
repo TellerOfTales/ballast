@@ -344,6 +344,8 @@ One place (sidebar) for every question from every agent, on every game and accou
 
 **One answer settles its duplicates.** Questions pile up, and agents often ask the same decision again in other words. After you answer, a quick Sonnet run reads the game's other open questions and closes the ones your answer decides: the same decision asked again, an older or narrower version, or a case it plainly covers. Each closed question's agent gets your decision worded for its own question. Questions on the same topic that need a different decision stay open, and so does anything it's unsure about. Your answered card lists what else it closed, and the feed says so too. A closed card says which answer settled it and has **Reopen**, which reopens the question and tells its agent to disregard that answer.
 
+**Feedback answers questions too.** You often make the choice an agent asked about somewhere else: in the feedback when you send a review back with **Request changes**, or in your notes on a Pipeline **Hit** or **Iterate**. The same check runs on those words, so any open question they decide closes, its agent gets the decision, and the feed lists what closed. A question closed this way says which review or verdict answered it, quotes what you wrote, and has **Reopen**.
+
 Cloud reports' questions are read whether the agent writes `### question` blocks or bold labels (`**Decision:**`, `**Context:**`, `**Options:**`…); a question is never split into one card per line.
 
 ## GDD and delivery schedule

@@ -25,6 +25,7 @@ import * as funnel from './funnel.mjs';
 import * as gddtree from './gddtree.mjs';
 import { runBuild } from './scheduler.mjs';
 import { recordUsage } from './usage.mjs';
+import * as inbox from './inbox.mjs';
 
 export const TRACKS = [
   { id: 'gameplay', label: 'Gameplay', dept: 'gameplay', hint: 'Systems in the order the game needs them, level by level.', tags: 'gameplay, design, level, ui, qa', stages: [] },
@@ -332,6 +333,8 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
   }
   save(); changed();
   setTimeout(() => orch.wakeIdle(game.id), 300);
+  // Verdict notes often make choices the team asked about in the Inbox; close those too.
+  if (notes && !auto) inbox.settleFromFeedback(game.id, { label: `${v === 'hit' ? 'Hit' : 'Iterate'} verdict on "${goal.title.length > 70 ? `${goal.title.slice(0, 70).replace(/[\s,:;]+\S*$/, '')}…` : goal.title}" (cycle ${cycle.n})`, text: notes, context: `Pipeline goal: ${goal.title}\nCycle ${cycle.n}: ${cycle.summary || ''}` }).catch(() => {});
   return publicPipeline(game);
 }
 

@@ -2,7 +2,8 @@
 // Asking never blocks: the agent records the assumption it's going with and keeps working;
 // the director's answer is sent back to that agent as a message. An answer also closes the game's
 // other open questions it plainly settles (usually older ones asking the same thing), and tells
-// their agents; each can be reopened if the match was wrong.
+// their agents; each can be reopened if the match was wrong. Feedback written elsewhere (review
+// "Request changes", Pipeline verdict notes) gets the same check, since choices are often made there.
 import { db, save, uid } from './store.mjs';
 import { changed } from './bus.mjs';
 import * as orch from './orchestrator.mjs';
@@ -143,44 +144,61 @@ const SETTLE_SCHEMA = {
 
 const brief = (x) => [`Question: ${x.question}`, x.context && `Context: ${x.context.slice(0, 600)}`, x.options?.length && `Options: ${x.options.join(' | ')}`, x.assumption && `Agent went with: ${x.assumption.slice(0, 300)}`].filter(Boolean).join('\n');
 
-async function settleOthers(q) {
-  const others = db.inbox.filter((x) => x.status === 'open' && x.gameId === q.gameId && x.id !== q.id && x.source !== 'dropped-note').slice(-40);
-  if (!others.length) return;
+// The shared check: which open questions of this game does a decision of the director's settle?
+// `said` describes where they said it, `decision` is their words; `mark` goes on each closed question
+// (what settled it), `follows` is the line its agent gets after the answer. Returns the closed ones.
+async function settleWith(gameId, { said, decision, excludeId = null, hint = '', mark, follows }) {
+  const others = db.inbox.filter((x) => x.status === 'open' && x.gameId === gameId && x.id !== excludeId && x.source !== 'dropped-note').slice(-40);
+  if (!others.length) return [];
   const acct = db.accounts.filter((a) => a.loggedIn && !(a.limitedUntil > Date.now()) && orch.utilization(a) * 100 < (db.settings.limitGuardPct || 95)).sort(pace.compareAccounts)[0];
-  if (!acct) return;
-  q.settling = true;
-  changed();
-  const prompt = `The director of a game just answered one of the open questions their AI agents asked. Find which OTHER open questions that answer already settles, so they can be closed instead of waiting.
+  if (!acct) return [];
+  const prompt = `The director of a game just made a decision: ${said} Find which open questions their AI agents asked that it already settles, so they can be closed instead of waiting.
 
-The answered question (${new Date(q.createdAt).toLocaleString()}):
-${brief(q)}
-The director's answer: ${q.answer}
-
-Other open questions in the same game:
+${decision}
+${hint ? `\n${hint}\n` : ''}
+Open questions in the same game:
 ${others.map((x) => `--- id ${x.id} (asked ${new Date(x.createdAt).toLocaleString()} by ${x.agentName}${x.taskNum ? ` on #${x.taskNum}` : ''})\n${brief(x)}`).join('\n')}
 
-List a question only when the answer decides it: the same decision asked again, an older or narrower version of it, or a case the answer plainly covers. A question on the same topic that needs a different decision stays open. When unsure, leave it open. For each one you list, write what the director's decision means for that question, for the agent who asked it.`;
+List a question only when the director's words decide it: the same decision asked again, an older or narrower version of it, or a case their words plainly cover. A question on the same topic that needs a different decision stays open. When unsure, leave it open. For each one you list, write what the director's decision means for that question, for the agent who asked it.`;
+  const { result } = await claude.runQuick({
+    account: acct,
+    args: ['--model', db.settings.settleModel || 'sonnet', '--tools', 'Read', '--permission-mode', 'dontAsk', '--json-schema', JSON.stringify(SETTLE_SCHEMA)],
+    prompt,
+  });
+  if (result) recordUsage({ account: acct, gameId, kind: 'inbox-settle', result });
+  const settled = [];
+  for (const s of result?.structured_output?.settled || []) {
+    const x = others.find((o) => o.id === s.id);
+    if (!x || x.status !== 'open') continue; // answered by hand meanwhile
+    const text = String(s.answer || '').trim();
+    if (!text) continue;
+    Object.assign(x, { status: 'answered', answer: text, answeredAt: Date.now(), settledWhy: String(s.why || '').trim(), ...mark });
+    deliver(x, text, follows);
+    settled.push(x);
+  }
+  if (settled.length) save();
+  return settled;
+}
+
+const settledList = (settled) => settled.map((x) => `- ${x.question.slice(0, 160)} (${x.agentName}${x.taskNum ? `, #${x.taskNum}` : ''}): ${x.settledWhy}`).join('\n');
+
+async function settleOthers(q) {
+  if (!db.inbox.some((x) => x.status === 'open' && x.gameId === q.gameId && x.id !== q.id && x.source !== 'dropped-note')) return;
+  q.settling = true;
+  changed();
   try {
-    const { result } = await claude.runQuick({
-      account: acct,
-      args: ['--model', db.settings.settleModel || 'sonnet', '--tools', 'Read', '--permission-mode', 'dontAsk', '--json-schema', JSON.stringify(SETTLE_SCHEMA)],
-      prompt,
+    const settled = await settleWith(q.gameId, {
+      said: 'they answered one of the open questions their AI agents asked.',
+      decision: `The answered question (${new Date(q.createdAt).toLocaleString()}):\n${brief(q)}\nThe director's answer: ${q.answer}`,
+      excludeId: q.id,
+      mark: { supersededBy: q.id },
+      follows: `(This follows the director's answer to "${q.question.slice(0, 200)}": ${q.answer.slice(0, 400)})`,
     });
-    if (result) recordUsage({ account: acct, gameId: q.gameId, kind: 'inbox-settle', result });
-    const settled = [];
-    for (const s of result?.structured_output?.settled || []) {
-      const x = others.find((o) => o.id === s.id);
-      if (!x || x.status !== 'open') continue; // answered by hand meanwhile
-      const text = String(s.answer || q.answer).trim();
-      Object.assign(x, { status: 'answered', answer: text, answeredAt: Date.now(), supersededBy: q.id, settledWhy: String(s.why || '').trim() });
-      deliver(x, text, `(This follows the director's answer to "${q.question.slice(0, 200)}": ${q.answer.slice(0, 400)})`);
-      settled.push(x);
-    }
     if (settled.length) {
       q.settled = [...(q.settled || []), ...settled.map((x) => x.id)];
       orch.feedPost(q.gameId, {
         kind: 'system',
-        text: `Your answer to "${q.question.slice(0, 160)}" also settled ${settled.length} other question${settled.length > 1 ? 's' : ''}:\n${settled.map((x) => `- ${x.question.slice(0, 160)} (${x.agentName}${x.taskNum ? `, #${x.taskNum}` : ''}): ${x.settledWhy}`).join('\n')}\nTheir agents have the answer. Reopen any of them in the Inbox if that's wrong.`,
+        text: `Your answer to "${q.question.slice(0, 160)}" also settled ${settled.length} other question${settled.length > 1 ? 's' : ''}:\n${settledList(settled)}\nTheir agents have the answer. Reopen any of them in the Inbox if that's wrong.`,
       });
     }
   } finally {
@@ -190,17 +208,45 @@ List a question only when the answer decides it: the same decision asked again, 
   }
 }
 
+// Feedback written somewhere other than the Inbox (a review sent back for changes, a Pipeline verdict)
+// often makes a choice an agent asked about. Those questions close too, their agents get the answer,
+// and each can be reopened. `label` reads after "your", e.g. 'review of #12 "Footsteps"'.
+export async function settleFromFeedback(gameId, { label, text, taskNum = null, context = '' }) {
+  text = String(text || '').trim();
+  if (!text || !db.inbox.some((x) => x.status === 'open' && x.gameId === gameId && x.source !== 'dropped-note')) return [];
+  try {
+    const settled = await settleWith(gameId, {
+      said: `they wrote feedback in their ${label}, not in reply to a question. Directors often make choices there that their agents asked about.`,
+      decision: `The director's feedback (${label}):\n${text.slice(0, 6000)}${context ? `\n\nWhat it's about: ${context.slice(0, 1500)}` : ''}`,
+      hint: taskNum ? `Questions asked while working on #${taskNum} are the likeliest, but any question the feedback decides counts.` : '',
+      mark: { settledFrom: { label: String(label).slice(0, 200), text: text.slice(0, 1000), at: Date.now() } },
+      follows: `(From the director's ${label}: ${text.slice(0, 400)})`,
+    });
+    if (settled.length) {
+      orch.feedPost(gameId, {
+        kind: 'system',
+        text: `Your ${label} also answered ${settled.length} open question${settled.length > 1 ? 's' : ''}:\n${settledList(settled)}\nTheir agents have the answer. Reopen any of them in the Inbox if that's wrong.`,
+      });
+      changed();
+    }
+    return settled;
+  } catch (err) {
+    console.error('settle from feedback:', err.message);
+    return [];
+  }
+}
+
 // Undo: a question closed by another answer opens again, and its agent is told to disregard it.
 export function reopen(id) {
   const x = db.inbox.find((q) => q.id === id);
-  if (!x || x.status !== 'answered' || !x.supersededBy) throw Object.assign(new Error('Only a question closed by another answer can be reopened here.'), { status: 400 });
-  const parent = db.inbox.find((q) => q.id === x.supersededBy);
+  if (!x || x.status !== 'answered' || !(x.supersededBy || x.settledFrom)) throw Object.assign(new Error('Only a question closed by another answer or by your feedback can be reopened here.'), { status: 400 });
+  const parent = x.supersededBy && db.inbox.find((q) => q.id === x.supersededBy);
   if (parent?.settled) parent.settled = parent.settled.filter((s) => s !== x.id);
   const agent = orch.getAgent(x.agentId);
-  const msg = `Disregard the answer you got to "${x.question.slice(0, 300)}": it was matched from another question by mistake. The question is open again; keep going with your assumption until the director answers it.`;
+  const msg = `Disregard the answer you got to "${x.question.slice(0, 300)}": it was matched from ${x.settledFrom ? `the director's ${x.settledFrom.label}` : 'another question'} by mistake. The question is open again; keep going with your assumption until the director answers it.`;
   if (agent) orch.postNote(x.gameId, { target: agent.id, text: msg, source: 'answer' });
   Object.assign(x, { status: 'open' });
-  for (const k of ['answer', 'answeredAt', 'supersededBy', 'settledWhy']) delete x[k];
+  for (const k of ['answer', 'answeredAt', 'supersededBy', 'settledFrom', 'settledWhy']) delete x[k];
   save();
   changed();
   return x;

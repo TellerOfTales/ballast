@@ -110,6 +110,14 @@ export function requestChanges(taskId, feedback) {
   orch.feedPost(game.id, { kind: 'task', text: `Changes requested on #${task.num}; follow-up is #${fix.num}${agent ? ` for ${agent.name}` : ''}.` });
   save();
   changed();
+  // Choices made in the feedback often answer the team's open questions; close those too.
+  // (Imported here: inbox.mjs imports this module.)
+  import('./inbox.mjs').then((inbox) => inbox.settleFromFeedback(game.id, {
+    label: `review of #${task.num} "${base.length > 70 ? `${base.slice(0, 70).replace(/[\s,:;]+\S*$/, '')}…` : base}"`,
+    text: feedback,
+    taskNum: task.num,
+    context: `Ticket #${task.num}: ${task.title}\nWhat it did: ${task.summary || '(no summary)'}`,
+  })).catch(() => {});
   return fix;
 }
 

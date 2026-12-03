@@ -4217,6 +4217,12 @@ function questionOutcome(q) {
       <div class="hint" style="margin:0 0 6px">Sent to ${esc(q.agentName)}: ${esc(q.answer)}</div>
       <button class="ghost small" data-act="q-reopen" data-id="${q.id}" title="If this wasn't really answered: reopen it, and the agent is told to disregard the answer">Reopen</button></div>`;
   }
+  if (q.settledFrom) {
+    return `<div class="q-settled"><div class="hint" style="margin:6px 0 2px">Answered by your <b style="color:var(--text)">${esc(q.settledFrom.label)}</b>${q.settledWhy ? `: ${esc(q.settledWhy)}` : ''}</div>
+      ${q.settledFrom.text ? `<div class="hint" style="margin:0 0 2px">You wrote: "${esc(q.settledFrom.text.slice(0, 300))}${q.settledFrom.text.length > 300 ? '…' : ''}"</div>` : ''}
+      <div class="hint" style="margin:0 0 6px">Sent to ${esc(q.agentName)}: ${esc(q.answer)}</div>
+      <button class="ghost small" data-act="q-reopen" data-id="${q.id}" title="If this wasn't really answered: reopen it, and the agent is told to disregard the answer">Reopen</button></div>`;
+  }
   const also = (q.settled || []).map(byId).filter(Boolean);
   return `<div class="hint" style="margin-top:6px">You answered: ${esc(q.answer)}</div>
     ${q.settling ? '<div class="hint" style="margin-top:4px">Checking whether this also settles other open questions…</div>' : ''}
@@ -4564,8 +4570,11 @@ function changesModal(id) {
     title: `Changes to #${t.num}`,
     body: `<p class="hint" style="margin-top:0">${esc(t.title)}</p>
       <label class="field"><span>What should change?</span><textarea name="feedback" rows="6" placeholder="Be as specific as you like: what feels off, what to aim for, references…"></textarea>
-      <small>Becomes a follow-up task for ${esc(agentOf(t.doneBy || t.claimedBy)?.name || 'the team')}. ${t.status === 'review' ? 'The unmerged change stays parked until the follow-up is approved.' : 'Nothing else waits on it.'}</small></label>`,
-    actions: [{ label: 'Cancel' }, { label: 'Send to the team', kind: 'primary', onClick: (root) => api('POST', `/api/tasks/${id}/changes`, formData(root)) }],
+      <small>Becomes a follow-up task for ${esc(agentOf(t.doneBy || t.claimedBy)?.name || 'the team')}. ${t.status === 'review' ? 'The unmerged change stays parked until the follow-up is approved.' : 'Nothing else waits on it.'} Any open question it answers closes too.</small></label>`,
+    actions: [{ label: 'Cancel' }, { label: 'Send to the team', kind: 'primary', onClick: async (root) => {
+      await api('POST', `/api/tasks/${id}/changes`, formData(root));
+      if ((S.st.inbox || []).some((q) => q.gameId === t.gameId && q.status === 'open')) toast('Sent. Checking whether it also answers open questions in the Inbox.');
+    } }],
   });
 }
 
