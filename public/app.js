@@ -332,7 +332,7 @@ function renderHead() {
 }
 
 // The advanced pipeline's parts: each one is used only when the game has it on.
-const adv = (g) => ({ on: false, sources: true, moments: true, concepts: true, ...(g?.advanced || {}) });
+const adv = (g) => ({ on: false, sources: true, moments: true, concepts: true, direct: true, ...(g?.advanced || {}) });
 const advOn = (g, part) => adv(g).on && adv(g)[part];
 
 function renderTabs() {
@@ -352,6 +352,7 @@ function renderTabs() {
     ...(advOn(g, 'sources') ? [['sources', 'Sources', (S.st.sources || []).filter((x) => x.gameId === g.id).length || '']] : []),
     ...(advOn(g, 'concepts') ? [['concepts', 'Concepts', (g.concepts || []).filter((b) => b.rounds.at(-1)?.status === 'making').length || '']] : []),
     ...(advOn(g, 'moments') ? [['moments', 'Moments', (g.moments || []).filter((m) => m.status === 'idea' && m.by === 'Claude').length || '']] : []),
+    ...(advOn(g, 'direct') ? [['direct', 'Direct', (g.direct?.sessions || []).filter((s) => s.status === 'working' && !s.closed).length || (g.direct?.stage?.state === 'running' ? '●' : '')]] : []),
     ['builds', 'Builds', ''],
     ['feed', 'Feed', ''],
     ['board', 'Board', open || ''],
@@ -516,6 +517,10 @@ function buildShell() {
     case 'concepts':
       v.innerHTML = '<div class="scroll pad" style="flex:1" id="concepts"></div>';
       break;
+    case 'direct':
+      v.innerHTML = directShell();
+      mountDirect();
+      break;
     case 'perf':
       v.innerHTML = '<div class="scroll pad perf" style="flex:1" id="perf"></div>';
       delete PERF.data[g.id]; // fresh runs each time the tab opens
@@ -580,6 +585,7 @@ function renderLive() {
     case 'sources': renderSources(); break;
     case 'moments': renderMoments(); break;
     case 'concepts': renderConcepts(); break;
+    case 'direct': renderDirect(); break;
     case 'artifacts': renderArtifacts(); renderCloudArtifacts(); break;
   }
 }
@@ -5162,6 +5168,7 @@ function settingsForm(g) {
       <label class="field" style="margin:4px 0 10px"><span>3D tools agents may use</span><input name="advTools" value="${esc(adv(g).tools ?? 'Blender, Blockbench')}" placeholder="e.g. Blender, Blockbench"><small>Art tickets name these and say how to drive them without a screen: Blender headless with Python scripts, Blockbench models as JSON. Leave empty for none.</small></label>
       <label class="check"><input type="checkbox" name="advConcepts" ${adv(g).concepts ? 'checked' : ''}><span><b>Concepts</b><br><span class="hint" style="margin:0">An image studio for concept art, references, textures and sprites: iterate, then keep the one you want. Set up in Studio → Image studio.</span></span></label>
       <label class="check"><input type="checkbox" name="advMoments" ${adv(g).moments ? 'checked' : ''}><span><b>Moments</b><br><span class="hint" style="margin:0">A catalog of story beats, player moments, scripts and Easter eggs, written by you or drafted by Claude, each one buildable into a level.</span></span></label>
+      <label class="check"><input type="checkbox" name="advDirect" ${adv(g).direct !== false ? 'checked' : ''}><span><b>Direct</b><br><span class="hint" style="margin:0">The director's editor: the running game with a free camera and a top-down view, moments placed in the level, systems with live tunables, and an agent per moment or system that changes the game while you watch. Web games served by Vite for now.</span></span></label>
     </div>
 
     ${g.runner === 'cloud' ? `<h3>Cloud</h3>
@@ -5308,7 +5315,7 @@ function bindSettings(g) {
         permissionMode: f.permissionMode, model: f.model, effort: f.effort, checkCommand: f.checkCommand,
         split: Object.fromEntries(SPLIT_ROWS.map(([k]) => [k, f[`split_${k}`]])), jungleMode: f.jungleMode, jungleAllow: f.jungleAllow,
         modelRoutes: [{ tags: f.routeSonnet, model: 'sonnet' }, { tags: f.routeHaiku, model: 'haiku' }],
-        advanced: { on: f.advOn, sources: f.advSources, moments: f.advMoments, concepts: f.advConcepts, tools: f.advTools },
+        advanced: { on: f.advOn, sources: f.advSources, moments: f.advMoments, concepts: f.advConcepts, direct: f.advDirect, tools: f.advTools },
         build: { command: f.command, checkins: f.checkins, outputPath: f.outputPath, shareDir: f.shareDir, webhookUrl: f.webhookUrl, timeoutMin: f.timeoutMin, agentReport: f.agentReport },
       });
       toast('Saved');
@@ -6379,7 +6386,592 @@ function openTab(tab) {
   renderLive();
 }
 
+// ---------------------------------------------------------------------------
+// Direct tab: the director's editor around the running game (src/director.mjs). The game runs from
+// Ballast's worktree on its own dev server, framed here; public/director-bridge.js inside it answers
+// over postMessage. The frame is never rebuilt by a state refresh: only the bar and side panel are.
+
+const DX = { gameId: null, status: null, spend: null, src: '', origin: '', ready: false, waiting: false, info: null, cam: null, pick: null, outline: null,
+  marks: [], tun: {}, tunList: null, tunSearch: '', series: {}, errors: [], caps: new Map(), side: 'moments', focus: null, live: {}, mode: 'play',
+  fog: true, worklight: false, gameUi: false, cut: 2.2, sig: '', afterReady: null, hello: 0, flash: '', mic: null, sysForm: false };
+const dxGame = () => (S.gameId === DX.gameId ? game() : null);
+const dxD = (g) => g?.direct || { page: '', systems: [], sessions: [], stage: { state: 'off' } };
+const dxNum = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0));
+const dxMoney = (c) => `$${(c || 0).toFixed(c >= 10 ? 0 : 2)}`;
+const dxV = (p) => (p ? `${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}` : '');
+const DX_KIND_COLOR = { story: '#b38cff', player: '#5aa9ff', setpiece: '#ff7aa8', dialogue: '#4fd1c5', easteregg: '#f6e05e', tension: '#ff5f5f', challenge: '#f2a33a', mastery: '#ff8a3d', breather: '#3ecf8e', other: '#a0a7b4' };
+
+function directShell() {
+  return `<div class="dx" id="dx">
+    <div class="dx-bar" id="dx-bar"></div>
+    <div class="dx-main">
+      <div class="dx-stage" id="dx-stage"><div class="dx-over" id="dx-over"></div></div>
+      <div class="dx-side" id="dx-side"></div>
+    </div>
+    <div class="dx-reply" id="dx-reply"></div>
+    <div class="dx-note">
+      <div class="dx-to" id="dx-to"></div>
+      <div class="dx-note-row">
+        <textarea id="dx-text" rows="2" placeholder="Say what you want to see: “let the bulb flicker twice, then go out as it turns”…  (Enter sends, Shift+Enter for a new line)"></textarea>
+        <button class="small" id="dx-mic" title="Talk instead of typing (speech recognition in this browser)">🎙</button>
+        <button class="primary small" id="dx-send">Send</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+async function mountDirect() {
+  const g = game();
+  if (DX.gameId !== g.id) Object.assign(DX, { gameId: g.id, status: null, spend: null, src: '', ready: false, info: null, cam: null, pick: null, outline: null, marks: [], tun: {}, tunList: null, series: {}, errors: [], focus: null, live: {}, mode: 'play', sig: '' });
+  else DX.src = ''; // the frame is new: load the game again
+  DX.ready = false;
+  $('#dx-send').onclick = () => dxSendNote();
+  $('#dx-text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); dxSendNote(); } };
+  $('#dx-mic').onclick = () => dxMic();
+  renderDirect();
+  await dxRefresh();
+}
+
+async function dxRefresh() {
+  const g = dxGame();
+  if (!g) return;
+  try {
+    const [status, spend] = await Promise.all([api('GET', `/api/games/${g.id}/direct`), api('GET', `/api/games/${g.id}/direct/spend`)]);
+    if (DX.gameId !== g.id) return;
+    DX.status = status; DX.spend = spend;
+  } catch (err) { DX.status = { state: 'error', error: err.message, pages: [], support: { ok: false, why: err.message }, changes: [], unsent: [] }; }
+  renderDirect(true);
+}
+
+function dxUrl(g, page) {
+  const st = dxD(g).stage;
+  if (st.state !== 'running' || !st.url) return '';
+  const p = page || dxD(g).page || (DX.status?.pages || [])[0] || '/index.html';
+  return st.url + (p.startsWith('/') ? p : `/${p}`);
+}
+
+function renderDirect(force = false) {
+  const root = $('#dx');
+  const g = dxGame();
+  if (!root || !g) return;
+  const d = dxD(g);
+  // Refresh the status (pages, changes, spend) when the server or an agent's turn has moved on.
+  const sig = `${d.stage.state}|${d.sessions.map((s) => `${s.status}${s.turns.length}`).join(',')}|${d.keptAt || ''}|${d.sentAt || ''}`;
+  if (sig !== DX.sig) { const first = !DX.sig; DX.sig = sig; if (!first && !force) { dxRefresh(); } }
+  dxBar(g);
+  dxStage(g);
+  if (!$('#dx-side').contains(document.activeElement) || force) dxSide(g);
+  dxTo(g);
+  dxReply(g);
+}
+
+function dxBar(g) {
+  const bar = $('#dx-bar');
+  if (bar.contains(document.activeElement)) return;
+  const d = dxD(g), st = d.stage, s = DX.status;
+  const pages = s?.pages || [];
+  const [pg, q = ''] = (d.page || pages[0] || '/index.html').split(/(?=\?)/);
+  const state = { off: ['', 'Not running'], starting: ['warn', 'Starting…'], running: ['success', 'Live'], stopping: ['', 'Stopping…'], error: ['error', 'Stopped'] }[st.state] || ['', st.state];
+  const sp = DX.spend;
+  bar.innerHTML = `
+    <span class="pill ${state[0]}" title="${esc(st.why || (st.state === 'running' ? `Dev server on port ${st.port}, from ${s?.worktree || 'the worktree'} (branch ballast/direct)` : ''))}">${state[1]}</span>
+    ${st.state === 'running' || st.state === 'starting' ? '<button class="small" data-act="dx-stop">Stop</button>' : `<button class="small primary" data-act="dx-start"${s && !s.support?.ok ? ' disabled' : ''}>Start the game</button>`}
+    <select id="dx-page" title="The page to open">${(pages.length ? pages : [pg]).map((p) => `<option${p === pg ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select>
+    <input id="dx-query" value="${esc(q)}" placeholder="?play" title="Added to the page's address (the game's own options, e.g. ?play or ?gym)" style="width:110px">
+    <span class="dx-sep"></span>
+    ${['play', 'fly', 'top'].map((m) => `<button class="small${DX.mode === m ? ' active' : ''}" data-act="dx-mode" data-mode="${m}" title="${{ play: "The game's own camera and controls", fly: 'A free camera: drag to look, WASD to move, E/Q up and down, Shift faster, wheel for speed; click to select', top: 'From above: drag to pan, wheel to zoom, click to select' }[m]}">${{ play: 'Play', fly: 'Fly', top: 'Top' }[m]}</button>`).join('')}
+    <label class="dx-check" title="The game's fog, while flying or from above"><input type="checkbox" id="dx-fog"${DX.fog ? ' checked' : ''}> Fog</label>
+    <label class="dx-check" title="An even light over everything, to see dark corners while directing"><input type="checkbox" id="dx-work"${DX.worklight ? ' checked' : ''}> Work light</label>
+    <label class="dx-check" title="The game's own menus, story cards and HUD over the scene, while flying or from above"><input type="checkbox" id="dx-ui"${DX.gameUi ? ' checked' : ''}> Game UI</label>
+    ${DX.mode === 'top' ? `<label class="dx-check" title="From above, everything higher than this is cut away (ceilings)">Cut <input type="number" id="dx-cut" value="${DX.cut ?? ''}" step="0.25" style="width:58px"> m</label>` : ''}
+    <button class="small" data-act="dx-reload" title="Load the page again">Reload</button>
+    <span class="dx-flash" id="dx-flash">${esc(DX.flash)}</span>
+    <span style="flex:1"></span>
+    ${DX.errors.length ? `<button class="small dx-err" data-act="dx-errors" title="Errors the game reported">${DX.errors.length} error${DX.errors.length === 1 ? '' : 's'}</button>` : ''}
+    ${sp ? `<span class="hint dx-spend" title="Directing today: notes, tokens and cost. Agents working now: Direct agents + Ballast's other agents.">Today ${sp.today.notes} note${sp.today.notes === 1 ? '' : 's'} · ${dxNum(sp.today.tokens)} tokens · ${dxMoney(sp.today.cost)} · ${sp.directWorking + sp.agentsWorking} agent${sp.directWorking + sp.agentsWorking === 1 ? '' : 's'} working</span>` : ''}`;
+  const setPage = async () => {
+    const page = $('#dx-page').value + ($('#dx-query').value.trim() ? ($('#dx-query').value.trim().startsWith('?') ? '' : '?') + $('#dx-query').value.trim() : '');
+    try { await api('PATCH', `/api/games/${g.id}/direct`, { page }); } catch (err) { fail(err); }
+  };
+  $('#dx-page').onchange = setPage;
+  $('#dx-query').onchange = setPage;
+  $('#dx-fog').onchange = (e) => { DX.fog = e.target.checked; dxPost('view', { fog: DX.fog }); };
+  $('#dx-work').onchange = (e) => { DX.worklight = e.target.checked; dxPost('view', { worklight: DX.worklight }); };
+  $('#dx-ui').onchange = (e) => { DX.gameUi = e.target.checked; dxPost('view', { gameUi: DX.gameUi }); };
+  if ($('#dx-cut')) $('#dx-cut').onchange = (e) => { DX.cut = e.target.value === '' ? null : Number(e.target.value); dxPost('view', { cut: DX.cut }); };
+}
+
+function dxStage(g) {
+  const stage = $('#dx-stage'), over = $('#dx-over'), s = DX.status, st = dxD(g).stage;
+  const url = dxUrl(g);
+  let frame = $('#dx-frame');
+  if (!url) {
+    frame?.remove();
+    DX.src = ''; DX.ready = false;
+    over.style.display = '';
+    over.innerHTML = !advOn(g, 'direct') ? '<div class="card suggestion"><b>Direct is off for this game.</b> <span class="hint" style="display:inline">Turn it on in Settings → Advanced pipeline.</span></div>'
+      : s && !s.support?.ok ? `<div class="dx-msg"><b>The game can't run here yet.</b><p>${esc(s.support?.why || '')}</p></div>`
+      : st.state === 'starting' ? '<div class="dx-msg"><b>Starting the game…</b><p>Ballast is setting up its own copy of the repo (branch ballast/direct) and starting the game\'s dev server.</p></div>'
+      : st.state === 'error' ? `<div class="dx-msg"><b>The game's dev server stopped.</b><p>${esc(st.why || '')}</p><pre class="dx-log">${esc((s?.log || []).join('\n'))}</pre><button class="primary small" data-act="dx-start">Start again</button></div>`
+      : `<div class="dx-msg"><b>Direct ${esc(g.name)} while it runs.</b><p>Ballast runs the game from its own copy of the repo (branch ballast/direct) on the game's dev server, here. Fly through it or look from above with the real lighting and textures; select things; place moments in the level; tune systems live; and give notes to an agent per moment or system, which change the game while you watch.</p><button class="primary" data-act="dx-start"${s && !s.support?.ok ? ' disabled' : ''}>Start the game</button></div>`;
+    return;
+  }
+  if (DX.src !== url || !frame) {
+    DX.src = url; DX.origin = new URL(url).origin; DX.ready = false; DX.waiting = false;
+    frame?.remove();
+    frame = document.createElement('iframe');
+    frame.id = 'dx-frame';
+    frame.allow = 'autoplay; fullscreen; gamepad; xr-spatial-tracking';
+    frame.src = url;
+    frame.onload = () => dxHello();
+    stage.prepend(frame);
+  }
+  over.style.display = DX.ready ? 'none' : '';
+  if (!DX.ready) over.innerHTML = `<div class="dx-msg small"><b>${DX.waiting ? 'Waiting for the scene…' : 'Loading the game…'}</b>${DX.waiting ? '<p>The page is up; the bridge is waiting for a three.js scene to render. If the game starts behind a menu or a click, use Play and start it.</p><button class="small" data-act="dx-hide-over">Show the page</button>' : ''}</div>`;
+}
+
+function dxHello() {
+  clearInterval(DX.hello);
+  let n = 0;
+  DX.hello = setInterval(() => { if (DX.ready || ++n > 120 || !$('#dx-frame')) return clearInterval(DX.hello); dxPost('hello', {}, true); }, 400);
+  dxPost('hello', {}, true);
+}
+
+function dxPost(type, data = {}, always = false) {
+  const f = $('#dx-frame');
+  if (!f?.contentWindow || (!DX.ready && !always)) return false;
+  f.contentWindow.postMessage({ ballast: 1, type, ...data }, DX.origin || '*');
+  return true;
+}
+
+function dxCapture(ms = 2000) {
+  return new Promise((resolve) => {
+    if (!DX.ready) return resolve(null);
+    const id = `c${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    const t = setTimeout(() => { DX.caps.delete(id); resolve(null); }, ms);
+    DX.caps.set(id, (m) => { clearTimeout(t); resolve(m.data || null); });
+    dxPost('capture', { id });
+  });
+}
+
+// What the bridge should show: moment pins, the focused system's markers, watches and tunables.
+function dxSync(g = dxGame()) {
+  if (!g || !DX.ready) return;
+  dxPost('markers', { list: (g.moments || []).filter((m) => m.pos && m.status !== 'cut').map((m) => ({ id: m.id, label: `M${m.num} ${m.title}`.slice(0, 40), pos: m.pos, color: DX_KIND_COLOR[m.kind] || '#ff5577' })) });
+  const sys = dxD(g).systems.find((x) => x.id === DX.focus?.id);
+  if (DX.focus?.kind === 'system' && sys) {
+    dxPost('highlight', { pattern: sys.pattern || '', color: sys.color });
+    dxPost('watch', { list: sys.watch.map((w) => ({ id: w.id, expr: w.expr })) });
+    dxPost('tunables', { mods: [...new Map(sys.mods.map((m) => [m.file, { path: `/${m.file}`, names: sys.mods.filter((x) => x.file === m.file).map((x) => x.name) }])).values()] });
+  } else if (DX.focus?.kind !== 'system') dxPost('highlight', { pattern: '' });
+}
+
+window.addEventListener('message', (e) => {
+  const f = $('#dx-frame');
+  if (!f || e.source !== f.contentWindow || e.origin !== DX.origin || e.data?.ballast !== 1) return;
+  const m = e.data, g = dxGame();
+  switch (m.type) {
+    case 'boot': if (m.waiting) { DX.waiting = true; if (g) dxStage(g); } else if (!DX.ready) dxHello(); break;
+    case 'ready':
+      DX.ready = true; DX.waiting = false; DX.info = m;
+      dxPost('view', { mode: DX.mode, fog: DX.fog, worklight: DX.worklight, gameUi: DX.gameUi, cut: DX.cut, ...(DX.view || {}) });
+      dxSync(g);
+      if (DX.side === 'scene') dxPost('outline', { filter: DX.outlineFilter || '' });
+      if (DX.afterReady) { const fn = DX.afterReady; DX.afterReady = null; setTimeout(fn, 300); }
+      dxFlash('');
+      if (g) { dxStage(g); dxSide(g); }
+      break;
+    case 'camera': DX.cam = m; DX.mode = m.mode; DX.view = { mode: m.mode, pos: m.pos, yaw: m.yaw, pitch: m.pitch, top: m.top }; dxCamLine(); break;
+    case 'pick': DX.pick = m.none ? null : m; if (g) { if (DX.side !== 'moments' && DX.side !== 'systems') DX.side = 'scene'; dxSide(g, true); dxTo(g); } break;
+    case 'pin': DX.focus = { kind: 'moment', id: m.id }; DX.side = 'moments'; if (g) { dxSide(g, true); dxTo(g); dxReply(g); } break;
+    case 'outline': DX.outline = m; if (g && DX.side === 'scene') dxSide(g, true); break;
+    case 'highlighted': DX.marks = m.items || []; if (g && DX.side === 'systems') dxSide(g, true); break;
+    case 'values': for (const [id, v] of Object.entries(m.vals)) { const a = (DX.series[id] ||= []); a.push([m.t, v]); if (a.length > 600) a.splice(0, a.length - 600); } dxWatchDraw(); break;
+    case 'tunables': for (const t of m.mods) if (t.name) DX.tun[`${t.path}|${t.name}`] = t; if (g && DX.side === 'systems') dxSide(g, true); break;
+    case 'set': { const t = DX.tun[`${m.path}|${m.name}`]; if (t?.values) t.values[m.key] = m.value; break; }
+    case 'capture': DX.caps.get(m.id)?.(m); DX.caps.delete(m.id); break;
+    case 'error': DX.errors.push({ message: m.message, where: m.where || '', build: !!m.build, at: Date.now() }); if (DX.errors.length > 30) DX.errors.shift(); if (g) dxBar(g); break;
+    case 'hot': dxFlash(`Updated: ${(m.files || []).join(', ').slice(0, 80)}`); break;
+    case 'reloading': DX.ready = false; dxFlash(`Reloading${m.file ? `: ${m.file}` : ''}…`); if (g) dxStage(g); break;
+    case 'unload': DX.ready = false; break;
+    case 'teleported': dxFlash('Moved the player'); break;
+    case 'escape': dxSetMode('play'); break;
+  }
+});
+
+function dxFlash(text) {
+  DX.flash = text;
+  const el = $('#dx-flash');
+  if (el) el.textContent = text;
+  clearTimeout(DX.flashT);
+  if (text) DX.flashT = setTimeout(() => dxFlash(''), 6000);
+}
+function dxCamLine() {
+  const el = $('#dx-cam');
+  if (el && DX.cam) el.textContent = `${DX.cam.mode === 'top' ? 'From above' : DX.cam.mode === 'fly' ? 'Free camera' : "Game's camera"} at ${dxV(DX.cam.pos)}${DX.cam.player ? ` · player at ${dxV(DX.cam.player)}` : ''}`;
+}
+function dxSetMode(mode) {
+  DX.mode = mode;
+  dxPost('mode', { mode });
+  const g = dxGame();
+  if (g) dxBar(g);
+  if (mode !== 'play') $('#dx-frame')?.focus();
+}
+
+// ---- The side panel -------------------------------------------------------
+
+function dxSide(g, force = false) {
+  const side = $('#dx-side');
+  if (!side || (!force && side.contains(document.activeElement))) return;
+  const d = dxD(g);
+  const tabs = [['moments', 'Moments', (g.moments || []).length], ['systems', 'Systems', d.systems.length], ['scene', 'Scene', ''], ['agents', 'Agents', d.sessions.filter((s) => !s.closed && s.status === 'working').length || '']];
+  const body = { moments: dxMoments, systems: dxSystems, scene: dxScene, agents: dxAgents }[DX.side](g);
+  side.innerHTML = `<div class="dx-tabs">${tabs.map(([k, l, n]) => `<button class="${DX.side === k ? 'active' : ''}" data-act="dx-side" data-side="${k}">${l}${n ? ` <span class="count">${n}</span>` : ''}</button>`).join('')}</div><div class="dx-cam hint" id="dx-cam"></div><div class="dx-body">${body}</div>`;
+  dxCamLine();
+  dxBind(g);
+  dxWatchDraw();
+}
+
+const dxAgentOf = (g, kind, id) => dxD(g).sessions.find((s) => s.kind === kind && (s.refId || null) === (id || null) && !s.closed);
+const dxAgentPill = (s) => (s ? `<span class="pill ${s.status === 'working' ? 'warn' : s.status === 'error' ? 'error' : ''}" title="${s.turns.length} note${s.turns.length === 1 ? '' : 's'} · ${dxNum(s.tokens)} tokens · ${dxMoney(s.cost)}">${s.status === 'working' ? 'agent working' : 'agent'}</span>` : '');
+
+function dxMoments(g) {
+  const list = (g.moments || []).filter((m) => m.status !== 'cut').sort((a, b) => (a.order ?? a.num) - (b.order ?? b.num));
+  if (!list.length) return `<p class="hint">No moments yet. Add them in the Moments tab (or with an agent), then place them in the level here.</p>`;
+  const placed = list.filter((m) => m.pos).length;
+  // The pacing strip: each moment's intensity in level order (story beats without one sit at 2).
+  const w = 340, h = 64, bw = Math.max(4, Math.min(26, (w - 8) / list.length - 3));
+  const bars = list.map((m, i) => {
+    const v = m.intensity || (moments_mech(m.kind) ? 1 : 2), x = 4 + i * (bw + 3), bh = (v / 5) * (h - 14);
+    return `<rect data-act="dx-moment" data-id="${m.id}" x="${x}" y="${h - 4 - bh}" width="${bw}" height="${bh}" rx="2" fill="${DX_KIND_COLOR[m.kind] || '#888'}" opacity="${DX.focus?.id === m.id ? 1 : 0.7}"><title>M${m.num} ${esc(m.title)} · intensity ${m.intensity || '–'}</title></rect>`;
+  }).join('');
+  const f = DX.focus?.kind === 'moment' ? list.find((m) => m.id === DX.focus.id) : null;
+  return `<div class="dx-pacing"><div class="hint">Pacing: intensity in level order · ${placed} of ${list.length} placed in the level</div><svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}">${bars}</svg></div>
+    ${list.map((m) => {
+      const ag = dxAgentOf(g, 'moment', m.id), open = f?.id === m.id;
+      return `<div class="dx-item${open ? ' open' : ''}">
+        <div class="dx-row" data-act="dx-moment" data-id="${m.id}"><span class="dot" style="background:${DX_KIND_COLOR[m.kind] || '#888'}"></span><b>M${m.num}</b> ${esc(m.title)} ${m.pos ? '<span class="hint" title="Placed in the level">📍</span>' : ''} ${dxAgentPill(ag)}</div>
+        ${open ? `<div class="dx-detail">
+          ${m.feel ? `<div class="hint">Feel: ${esc(m.feel)}</div>` : ''}${m.trigger ? `<div class="hint">Trigger: ${esc(m.trigger)}</div>` : ''}${m.where ? `<div class="hint">Where: ${esc(m.where)}</div>` : ''}
+          <div class="dx-btns">
+            ${m.pos || m.view ? `<button class="small" data-act="dx-goto" data-id="${m.id}">Go to</button>` : ''}
+            <button class="small" data-act="dx-replay" data-id="${m.id}" title="${m.start ? `Load the page with ${esc(m.start)}` : m.pos ? 'Load the page again and move the player here' : 'Give it a start point first'}"${m.start || m.pos ? '' : ' disabled'}>Replay</button>
+            <button class="small" data-act="dx-place" data-id="${m.id}" data-at="pick"${DX.pick?.point || DX.pick?.center ? '' : ' disabled'} title="Put its pin where you clicked">Place at selection</button>
+            <button class="small" data-act="dx-place" data-id="${m.id}" data-at="player"${DX.cam?.player ? '' : ' disabled'}>Place at player</button>
+            <button class="small" data-act="dx-place" data-id="${m.id}" data-at="view"${DX.cam ? '' : ' disabled'} title="Save the camera you have now as this moment's shot">Save view</button>
+          </div>
+          <label class="field"><span>Start point</span><input data-mfield="start" data-id="${m.id}" value="${esc(m.start || '')}" placeholder="e.g. ?play&at=reveal (its agent can add one)"></label>
+          <label class="field"><span>Order in the level</span><input type="number" data-mfield="order" data-id="${m.id}" value="${m.order ?? ''}" placeholder="${m.num}" style="width:80px"></label>
+          <div class="dx-btns">${ag ? `<button class="small" data-act="dx-agent" data-id="${ag.id}">Its agent's notes</button>` : `<button class="small primary" data-act="dx-focus-note">Give it a note</button>`}</div>
+        </div>` : ''}
+      </div>`;
+    }).join('')}`;
+}
+// A source value as a number: a literal, or arithmetic on literals such as 100 / (25 * 60).
+function dxEvalNum(s) {
+  if (s === undefined || s === null) return null;
+  const t = String(s).trim();
+  if (!/^[\d.\s+\-*/()eE]+$/.test(t)) return null;
+  try { const n = Function(`return (${t});`)(); return Number.isFinite(n) ? n : null; } catch { return null; }
+}
+const moments_mech = (k) => ['tension', 'challenge', 'mastery', 'breather'].includes(k);
+
+function dxSystems(g) {
+  const d = dxD(g);
+  const f = DX.focus?.kind === 'system' ? d.systems.find((x) => x.id === DX.focus.id) : null;
+  const form = `<form class="dx-sysform" id="dx-sysform"><input name="name" placeholder="A system to look at: e.g. Thirst and water" autocomplete="off"><button class="small primary">Add</button></form><p class="hint">Ballast finds the tunables and things in the scene that seem to belong to it; its agent can set the lens up properly.</p>`;
+  return `${form}${d.systems.map((s) => {
+    const open = f?.id === s.id, ag = dxAgentOf(g, 'system', s.id);
+    return `<div class="dx-item${open ? ' open' : ''}">
+      <div class="dx-row" data-act="dx-system" data-id="${s.id}"><span class="dot" style="background:${s.color}"></span><b>${esc(s.name)}</b> <span class="hint">${s.mods.length} tunable set${s.mods.length === 1 ? '' : 's'} · ${s.watch.length} watched</span> ${dxAgentPill(ag)}</div>
+      ${open ? dxSystemDetail(g, s, ag) : ''}
+    </div>`;
+  }).join('') || '<p class="hint">No systems yet.</p>'}`;
+}
+
+function dxSystemDetail(g, s, ag) {
+  const marks = DX.marks;
+  const tun = s.mods.map((m) => {
+    const live = DX.tun[`/${m.file}|${m.name}`];
+    const stat = (DX.tunList || []).find((t) => t.file === m.file && t.name === m.name);
+    const keys = live?.values ? Object.entries(live.values) : (stat?.keys || []).map((k) => [k.k, k.v]);
+    return `<div class="dx-tun"><div class="dx-tun-head"><b>${esc(m.name)}</b> <span class="hint">${esc(m.file)}</span> <a href="#" class="hint" data-act="dx-tun-remove" data-sys="${s.id}" data-file="${esc(m.file)}" data-name="${esc(m.name)}">remove</a></div>
+      ${live?.missing ? '<div class="hint">Not found in the running game.</div>' : live?.error ? `<div class="hint">${esc(live.error)}</div>` : ''}
+      ${keys.map(([k, v]) => {
+        const c = stat?.keys.find((x) => x.k === k)?.c || '';
+        const fileV = stat?.keys.find((x) => x.k === k)?.v;
+        const fileN = dxEvalNum(fileV);
+        const changed = live?.values && typeof v === 'number' && fileN !== null && Math.abs(fileN - v) > 1e-9;
+        return `<div class="dx-kv" title="${esc(c)}"><span class="k">${esc(k)}</span>${typeof v === 'boolean' ? `<input type="checkbox" data-tset data-path="/${esc(m.file)}" data-name="${esc(m.name)}" data-key="${esc(k)}"${v ? ' checked' : ''}${live ? '' : ' disabled'}>` : typeof v === 'number' ? `<input type="number" step="any" data-tset data-path="/${esc(m.file)}" data-name="${esc(m.name)}" data-key="${esc(k)}" value="${v}"${live ? '' : ' disabled'}>` : `<span class="v">${esc(String(v))}</span>`}${changed ? `<button class="small" data-act="dx-tun-keep" data-file="${esc(m.file)}" data-name="${esc(m.name)}" data-key="${esc(k)}" data-v="${v}" title="Write ${v} into ${esc(m.file)} (was ${esc(fileV)})">Keep</button>` : ''}<span class="c">${esc(c)}</span></div>`;
+      }).join('')}
+    </div>`;
+  }).join('');
+  const found = (DX.tunList || []).filter((t) => DX.tunSearch && `${t.name} ${t.file} ${t.doc}`.toLowerCase().includes(DX.tunSearch.toLowerCase()) && !s.mods.some((m) => m.file === t.file && m.name === t.name)).slice(0, 12);
+  return `<div class="dx-detail">
+    <label class="field"><span>In the scene: things whose name matches</span><input data-sfield="pattern" data-id="${s.id}" value="${esc(s.pattern || '')}" placeholder="e.g. water|bottle"></label>
+    <div class="hint">${s.pattern ? `${marks.length} found${marks.length ? ': click one to go to it' : ''}` : 'Set a pattern to see its things on the map.'}</div>
+    <div class="dx-found">${marks.slice(0, 60).map((it) => `<a href="#" data-act="dx-select" data-uuid="${it.uuid}" title="${dxV(it.pos)}">${esc(it.name)}</a>`).join('')}</div>
+    <h4>Watched in the running game</h4>
+    ${s.watch.map((w) => `<div class="dx-watch" data-wid="${w.id}"><div><b>${esc(w.label)}</b> <span class="dx-wv" data-wv="${w.id}"></span> <a href="#" class="hint" data-act="dx-watch-remove" data-sys="${s.id}" data-wid="${w.id}">remove</a></div><canvas data-wc="${w.id}" width="320" height="44"></canvas><div class="hint dx-wrate" data-wr="${w.id}"></div></div>`).join('') || '<p class="hint">Nothing yet. Add an expression the page can read, e.g. window.__l01.hydration.value</p>'}
+    <form class="dx-inline" id="dx-watchform"><input name="label" placeholder="Label" style="width:90px"><input name="expr" placeholder="Expression, e.g. window.__game.player.health" style="flex:1"><button class="small">Watch</button></form>
+    <h4>Tunables</h4>
+    ${tun || '<p class="hint">None yet.</p>'}
+    <input id="dx-tunsearch" placeholder="Find tunables to add (e.g. hydration, water)…" value="${esc(DX.tunSearch)}">
+    <div class="dx-found">${found.map((t) => `<a href="#" data-act="dx-tun-add" data-sys="${s.id}" data-file="${esc(t.file)}" data-name="${esc(t.name)}" title="${esc(t.doc)}">${esc(t.name)} <span class="hint">${esc(t.file)}</span></a>`).join('')}</div>
+    <label class="field"><span>Notes (what this system is for, how it should feel across levels)</span><textarea data-sfield="notes" data-id="${s.id}" rows="2">${esc(s.notes || '')}</textarea></label>
+    <div class="dx-btns">${ag ? `<button class="small" data-act="dx-agent" data-id="${ag.id}">Its agent's notes</button>` : '<button class="small primary" data-act="dx-focus-note">Give it a note</button>'}<button class="small" data-act="dx-sys-delete" data-id="${s.id}">Delete lens</button></div>
+  </div>`;
+}
+
+function dxScene(g) {
+  const p = DX.pick;
+  const sel = p ? `<div class="card dx-sel"><b>${esc(p.name)}</b> <span class="hint">${esc(p.otype || '')}</span>
+      <div class="hint">${(p.path || []).map((x) => `<a href="#" data-act="dx-select" data-uuid="${x.uuid}">${esc(x.name)}</a>`).join(' › ')}</div>
+      <div class="hint">At ${dxV(p.center || p.pos)}${p.size ? ` · size ${dxV(p.size)}` : ''}${p.mesh ? ` · mesh ${esc(p.mesh)}` : ''}</div>
+      <div class="dx-btns"><button class="small" data-act="dx-focus-sel">Focus (F)</button><button class="small" data-act="dx-scene-note">Note about this</button></div></div>` : '<p class="hint">Click anything in Fly or Top to select it.</p>';
+  const nodes = DX.outline?.nodes || [];
+  return `${sel}<input id="dx-outline-q" placeholder="Find in the scene by name…" value="${esc(DX.outlineFilter || '')}">
+    <div class="hint">${DX.outline ? `${nodes.length} named of ${DX.outline.total} objects` : ''}</div>
+    <div class="dx-outline">${nodes.slice(0, 800).map((n) => `<a href="#" class="${p?.uuid === n.u ? 'sel' : ''}${n.v ? '' : ' off'}" style="padding-left:${6 + Math.min(n.d, 8) * 12}px" data-act="dx-select" data-uuid="${n.u}" title="${esc(n.t)}${n.k ? ` · ${n.k} children` : ''}">${esc(n.n)}</a>`).join('')}</div>`;
+}
+
+function dxAgents(g) {
+  const d = dxD(g), sp = DX.spend, s = DX.status;
+  const sessions = d.sessions.filter((x) => !x.closed).sort((a, b) => (b.turns.at(-1)?.at || b.createdAt) - (a.turns.at(-1)?.at || a.createdAt));
+  const ch = s?.changes || [], unsent = s?.unsent || [];
+  return `${sp ? `<div class="card dx-spendcard"><b>Spend</b>
+      <div>Today: ${sp.today.notes} notes · ${dxNum(sp.today.tokens)} tokens · ${dxMoney(sp.today.cost)}</div>
+      <div>This game's directing, in all: ${dxNum(sp.total.tokens)} tokens · ${dxMoney(sp.total.cost)}</div>
+      <div>Working now: ${sp.directWorking} Direct agent${sp.directWorking === 1 ? '' : 's'} · ${sp.agentsWorking} other agent${sp.agentsWorking === 1 ? '' : 's'}</div>
+      ${sp.accounts.map((a) => `<div class="dx-acct"><span>${esc(a.name)}</span><span class="bar"><i style="width:${Math.min(100, a.weekly)}%"></i></span><span class="hint">${a.weekly}% of the week</span></div>`).join('')}</div>` : ''}
+    <div class="card"><b>The pass</b> <span class="hint">(branch ballast/direct)</span>
+      <div class="hint">${ch.length ? `${ch.length} file${ch.length === 1 ? '' : 's'} changed and not kept: ${ch.slice(0, 8).map((c) => esc(c.file)).join(', ')}${ch.length > 8 ? '…' : ''}` : 'Nothing changed since the last keep.'}</div>
+      <div class="hint">${unsent.length ? `${unsent.length} kept commit${unsent.length === 1 ? '' : 's'} not in the game yet.` : 'Everything kept is in the game.'}</div>
+      <div class="dx-btns"><button class="small primary" data-act="dx-keep"${ch.length ? '' : ' disabled'}>Keep</button><button class="small" data-act="dx-discard"${ch.length ? '' : ' disabled'}>Discard</button><button class="small" data-act="dx-send"${unsent.length && !ch.length ? '' : ' disabled'} title="Push the kept pass as a branch and put a ticket on the board to merge it">Send to the game</button><button class="small" data-act="dx-refresh" title="Bring the game's latest work into this copy">Bring in latest</button></div></div>
+    ${sessions.map((x) => `<div class="dx-item${DX.focus?.agent === x.id ? ' open' : ''}">
+      <div class="dx-row" data-act="dx-agent" data-id="${x.id}"><b>${esc(x.title)}</b> <span class="hint">${x.kind} · ${esc(x.model)}${x.account ? ` · ${esc(x.account)}` : ''} · ${dxNum(x.tokens)} tokens · ${dxMoney(x.cost)}</span> ${dxAgentPill(x)}</div>
+      ${DX.focus?.agent === x.id ? `<div class="dx-detail">${x.turns.slice(-8).map((t) => dxTurn(g, x, t)).join('')}<div class="dx-btns">${x.status === 'working' ? `<button class="small" data-act="dx-agent-stop" data-id="${x.id}">Stop</button>` : ''}<button class="small" data-act="dx-agent-close" data-id="${x.id}">Close</button></div></div>` : ''}
+    </div>`).join('') || '<p class="hint">No agents yet. Focus a moment or system (or nothing, for the scene) and send a note: its agent starts with it.</p>'}`;
+}
+
+function dxTurn(g, s, t) {
+  const live = !t.done ? (DX.live[t.id] || '') : '';
+  return `<div class="dx-turn"><div class="dx-q">${esc(t.note)}${t.frame ? ` <a href="#" data-act="concept-view" data-src="${fileUrl('direct', g.id, s.id, t.frame)}">frame</a>` : ''}</div>
+    <div class="dx-a">${t.done ? (t.error ? `<span class="err">${esc(t.error)}</span>` : esc(t.reply || '')) : `<span class="hint">Working${t.tools ? ` (${t.tools} step${t.tools === 1 ? '' : 's'})` : ''}…</span> ${esc(live.slice(-600))}`}</div>
+    ${t.files?.length ? `<div class="hint">Changed: ${t.files.map(esc).join(', ')}</div>` : ''}${t.applied?.length ? `<div class="hint">${t.applied.map(esc).join(' ')}</div>` : ''}
+    ${t.done && !t.error ? `<div class="hint">${dxNum(t.tokens || 0)} tokens · ${dxMoney(t.cost)}${t.kept ? ' · kept' : ''}</div>` : ''}</div>`;
+}
+
+// Who a note goes to: the focused moment's or system's agent, or the scene agent.
+function dxTarget(g) {
+  const f = DX.focus;
+  if (f?.kind === 'moment') { const m = (g.moments || []).find((x) => x.id === f.id); if (m) return { kind: 'moment', refId: m.id, label: `M${m.num} ${m.title}` }; }
+  if (f?.kind === 'system') { const s = dxD(g).systems.find((x) => x.id === f.id); if (s) return { kind: 'system', refId: s.id, label: s.name }; }
+  return { kind: 'scene', refId: null, label: 'the scene' };
+}
+
+function dxTo(g) {
+  const el = $('#dx-to');
+  if (!el) return;
+  const t = dxTarget(g), ag = dxAgentOf(g, t.kind, t.refId);
+  el.innerHTML = `To <b>${esc(t.label)}</b>'s agent${ag ? ` <span class="hint">(${esc(ag.model)}, ${ag.turns.length} note${ag.turns.length === 1 ? '' : 's'} so far)</span>` : ' <span class="hint">(starts with this note)</span>'}${DX.pick ? ` · about <b>${esc(DX.pick.name)}</b>` : ''} <span class="hint">· the frame you see goes with it</span>${t.kind !== 'scene' ? ' <a href="#" class="hint" data-act="dx-unfocus">to the scene instead</a>' : ''}`;
+}
+
+function dxReply(g) {
+  const el = $('#dx-reply');
+  if (!el) return;
+  const t = dxTarget(g), ag = dxAgentOf(g, t.kind, t.refId), turn = ag?.turns.at(-1);
+  if (!turn) { el.innerHTML = ''; el.style.display = 'none'; return; }
+  el.style.display = '';
+  el.innerHTML = dxTurn(g, ag, turn);
+}
+
+function dxBind(g) {
+  const sf = $('#dx-sysform');
+  if (sf) sf.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    if (!name) return;
+    try { const s = await api('POST', `/api/games/${g.id}/direct/systems`, { name }); DX.focus = { kind: 'system', id: s.id }; dxSync(); } catch (err) { fail(err); }
+  };
+  for (const el of $$('[data-sfield]')) el.onchange = async () => {
+    try { await api('PATCH', `/api/games/${g.id}/direct/systems/${el.dataset.id}`, { [el.dataset.sfield]: el.value }); setTimeout(() => dxSync(), 200); } catch (err) { fail(err); }
+  };
+  for (const el of $$('[data-mfield]')) el.onchange = async () => {
+    try { await api('PATCH', `/api/games/${g.id}/moments/${el.dataset.id}`, { [el.dataset.mfield]: el.value }); } catch (err) { fail(err); }
+  };
+  for (const el of $$('[data-tset]')) el.onchange = () => {
+    const v = el.type === 'checkbox' ? el.checked : Number(el.value);
+    if (el.type !== 'checkbox' && !Number.isFinite(v)) return;
+    dxPost('set', { path: el.dataset.path, name: el.dataset.name, key: el.dataset.key, value: v });
+    setTimeout(() => { const t = DX.tun[`${el.dataset.path}|${el.dataset.name}`]; if (t?.values) t.values[el.dataset.key] = v; dxSide(g, true); }, 150);
+  };
+  const wf = $('#dx-watchform');
+  if (wf) wf.onsubmit = async (e) => {
+    e.preventDefault();
+    const s = dxD(g).systems.find((x) => x.id === DX.focus?.id);
+    const expr = e.target.expr.value.trim();
+    if (!s || !expr) return;
+    try { await api('PATCH', `/api/games/${g.id}/direct/systems/${s.id}`, { watch: [...s.watch, { label: e.target.label.value.trim() || expr, expr }] }); setTimeout(() => dxSync(), 200); } catch (err) { fail(err); }
+  };
+  const ts = $('#dx-tunsearch');
+  if (ts) ts.oninput = async () => {
+    DX.tunSearch = ts.value;
+    if (!DX.tunList) { try { DX.tunList = await api('GET', `/api/games/${g.id}/direct/tunables`); } catch (err) { return fail(err); } }
+    const pos = ts.selectionStart;
+    dxSide(g, true);
+    const n = $('#dx-tunsearch'); n.focus(); n.setSelectionRange(pos, pos);
+  };
+  const oq = $('#dx-outline-q');
+  if (oq) oq.onchange = () => { DX.outlineFilter = oq.value.trim(); dxPost('outline', { filter: DX.outlineFilter }); };
+}
+
+// Sparklines for the focused system's watches, with the rate over the last 30 s.
+function dxWatchDraw() {
+  for (const c of $$('canvas[data-wc]')) {
+    const id = c.dataset.wc, a = (DX.series[id] || []).filter((p) => typeof p[1] === 'number');
+    const vEl = $(`[data-wv="${id}"]`), rEl = $(`[data-wr="${id}"]`);
+    const lastRaw = (DX.series[id] || []).at(-1)?.[1];
+    if (vEl) vEl.textContent = lastRaw == null ? '' : typeof lastRaw === 'number' ? (Math.abs(lastRaw) >= 100 ? lastRaw.toFixed(0) : lastRaw.toFixed(2)) : String(lastRaw);
+    const x = c.getContext('2d'), W = c.width, H = c.height;
+    x.clearRect(0, 0, W, H);
+    if (a.length < 2) { if (rEl) rEl.textContent = ''; continue; }
+    const t0 = a[0][0], t1 = a.at(-1)[0];
+    let lo = Math.min(...a.map((p) => p[1])), hi = Math.max(...a.map((p) => p[1]));
+    if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+    x.strokeStyle = '#5aa9ff'; x.lineWidth = 2; x.beginPath();
+    a.forEach(([t, v], i) => { const px = ((t - t0) / Math.max(1e-6, t1 - t0)) * (W - 4) + 2, py = H - 3 - ((v - lo) / (hi - lo)) * (H - 6); i ? x.lineTo(px, py) : x.moveTo(px, py); });
+    x.stroke();
+    // Rate: a straight-line fit over the last 30 seconds, per minute; and when it would reach zero.
+    const r = a.filter((p) => p[0] >= t1 - 30);
+    if (rEl && r.length > 3) {
+      const n = r.length, mt = r.reduce((s, p) => s + p[0], 0) / n, mv = r.reduce((s, p) => s + p[1], 0) / n;
+      const slope = r.reduce((s, p) => s + (p[0] - mt) * (p[1] - mv), 0) / Math.max(1e-9, r.reduce((s, p) => s + (p[0] - mt) ** 2, 0));
+      const now = a.at(-1)[1], perMin = slope * 60;
+      const empty = slope < -1e-6 && now > 0 ? now / -slope : null;
+      rEl.textContent = Math.abs(perMin) < 1e-4 ? 'Steady' : `${perMin > 0 ? '+' : ''}${perMin.toFixed(Math.abs(perMin) < 1 ? 3 : 1)} a minute${empty ? ` · reaches 0 in ${empty >= 120 ? `${(empty / 60).toFixed(1)} min` : `${Math.round(empty)} s`} at this rate` : ''}`;
+    }
+  }
+}
+
+async function dxSendNote() {
+  const g = dxGame();
+  const ta = $('#dx-text');
+  const text = ta.value.trim();
+  if (!g || !text) return;
+  const t = dxTarget(g);
+  const btn = $('#dx-send');
+  btn.disabled = true;
+  try {
+    const s = await api('POST', `/api/games/${g.id}/direct/sessions`, { kind: t.kind, refId: t.refId });
+    const frame = await dxCapture();
+    await api('POST', `/api/games/${g.id}/direct/sessions/${s.id}/note`, { text, pick: DX.pick, camera: DX.cam, frame, errors: DX.errors.slice(-5).map((e) => `${e.message}${e.where ? ` (${e.where})` : ''}`) });
+    ta.value = '';
+    if (DX.mic) dxMic();
+    toast(`Sent to ${t.label}'s agent`);
+  } catch (err) { fail(err); }
+  btn.disabled = false;
+}
+
+function dxMic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (DX.mic) { DX.mic.stop(); DX.mic = null; $('#dx-mic')?.classList.remove('active'); return; }
+  if (!SR) return toast('This browser has no speech recognition: use Chrome or Edge, or type.', true);
+  const r = new SR(), ta = $('#dx-text'), base = ta.value ? `${ta.value.trim()} ` : '';
+  let done = '';
+  r.continuous = true; r.interimResults = true; r.lang = typeof speechLang === 'function' ? speechLang() : 'en-US';
+  r.onresult = (e) => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) { if (e.results[i].isFinal) done += `${e.results[i][0].transcript.trim()} `; else interim += e.results[i][0].transcript; }
+    ta.value = base + done + interim;
+  };
+  r.onend = () => { if (DX.mic === r) { DX.mic = null; $('#dx-mic')?.classList.remove('active'); } };
+  r.start();
+  DX.mic = r;
+  $('#dx-mic').classList.add('active');
+}
+
+function dxReplayUrl(g, m) {
+  const page = m.page || dxD(g).page || '/index.html';
+  const st = m.start || '';
+  if (!st) return dxUrl(g, page);
+  if (st.startsWith('/')) return dxUrl(g, st);
+  if (st.startsWith('?')) return dxUrl(g, page.split('?')[0] + st);
+  return dxUrl(g, page + (page.includes('?') ? '&' : '?') + st.replace(/^&/, ''));
+}
+
+const DX_ACTIONS = {
+  'dx-start': async () => { const g = dxGame(); toast('Starting the game…'); try { await api('POST', `/api/games/${g.id}/direct/start`); } finally { dxRefresh(); } },
+  'dx-stop': async () => { const g = dxGame(); await api('POST', `/api/games/${g.id}/direct/stop`); dxRefresh(); },
+  'dx-mode': (d) => dxSetMode(d.mode),
+  'dx-reload': () => { DX.ready = false; if (!dxPost('reload', {}, true)) { DX.src = ''; } renderDirect(); },
+  'dx-hide-over': () => { $('#dx-over').style.display = 'none'; },
+  'dx-errors': () => modal({ title: 'Errors the game reported', wide: true, body: `<div class="dx-errlist">${DX.errors.slice().reverse().map((e) => `<div><span class="hint">${new Date(e.at).toLocaleTimeString()}${e.build ? ' · build' : ''}</span> ${esc(e.message)} <span class="hint">${esc(e.where)}</span></div>`).join('')}</div><p class="hint">The last few go with your next note, so its agent sees them.</p>`, actions: [{ label: 'Close' }, { label: 'Clear', onClick: () => { DX.errors = []; renderDirect(); } }] }),
+  'dx-side': (d) => { DX.side = d.side; const g = dxGame(); if (d.side === 'scene') dxPost('outline', { filter: DX.outlineFilter || '' }); if (d.side === 'agents') dxRefresh(); dxSide(g, true); },
+  'dx-moment': (d) => { const g = dxGame(); DX.focus = DX.focus?.id === d.id ? null : { kind: 'moment', id: d.id }; dxSync(g); dxSide(g, true); dxTo(g); dxReply(g); },
+  'dx-system': async (d) => {
+    const g = dxGame();
+    DX.focus = DX.focus?.id === d.id ? null : { kind: 'system', id: d.id };
+    if (DX.focus && !DX.tunList) { try { DX.tunList = await api('GET', `/api/games/${g.id}/direct/tunables`); } catch { /* shown as live only */ } }
+    dxSync(g); dxSide(g, true); dxTo(g); dxReply(g);
+  },
+  'dx-unfocus': () => { const g = dxGame(); DX.focus = null; dxSync(g); dxSide(g, true); dxTo(g); dxReply(g); },
+  'dx-focus-note': () => $('#dx-text')?.focus(),
+  'dx-scene-note': () => { const g = dxGame(); DX.focus = null; dxTo(g); dxReply(g); $('#dx-text')?.focus(); },
+  'dx-goto': (d) => {
+    const g = dxGame(), m = (g.moments || []).find((x) => x.id === d.id);
+    if (!m) return;
+    if (m.view?.mode && m.view.mode !== 'play') dxPost('view', m.view);
+    else if (m.pos) { if (DX.mode === 'play') dxSetMode('fly'); dxPost('look', { at: m.pos, dist: 7 }); }
+  },
+  'dx-replay': (d) => {
+    const g = dxGame(), m = (g.moments || []).find((x) => x.id === d.id);
+    if (!m) return;
+    const url = dxReplayUrl(g, m);
+    DX.mode = 'play';
+    DX.view = null;
+    if (!m.start && m.pos) DX.afterReady = () => dxPost('teleport', { pos: m.pos });
+    DX.ready = false;
+    const f = $('#dx-frame');
+    if (f && url === DX.src) dxPost('reload', {}, true);
+    else if (f) { DX.src = url; DX.origin = new URL(url).origin; f.src = url; }
+    dxStage(g);
+  },
+  'dx-place': async (d) => {
+    const g = dxGame();
+    const patch = d.at === 'view' ? { view: DX.view } : d.at === 'player' ? { pos: DX.cam?.player } : { pos: DX.pick?.point || DX.pick?.center };
+    if (!Object.values(patch)[0]) return toast('Nothing to place it at yet.', true);
+    if (d.at !== 'view') patch.page = dxD(g).page;
+    await api('PATCH', `/api/games/${g.id}/moments/${d.id}`, patch);
+    toast(d.at === 'view' ? 'Shot saved' : 'Placed');
+    setTimeout(() => dxSync(), 200);
+  },
+  'dx-select': (d) => dxPost('select', { uuid: d.uuid, report: true, focus: DX.mode !== 'play' }),
+  'dx-focus-sel': () => { if (DX.pick?.uuid) { if (DX.mode === 'play') dxSetMode('fly'); dxPost('focus', { uuid: DX.pick.uuid }); } },
+  'dx-tun-add': async (d) => { const g = dxGame(), s = dxD(g).systems.find((x) => x.id === d.sys); await api('PATCH', `/api/games/${g.id}/direct/systems/${s.id}`, { mods: [...s.mods, { file: d.file, name: d.name }] }); DX.tunSearch = ''; setTimeout(() => dxSync(), 200); },
+  'dx-tun-remove': async (d) => { const g = dxGame(), s = dxD(g).systems.find((x) => x.id === d.sys); await api('PATCH', `/api/games/${g.id}/direct/systems/${s.id}`, { mods: s.mods.filter((m) => !(m.file === d.file && m.name === d.name)) }); },
+  'dx-tun-keep': async (d) => {
+    const g = dxGame();
+    const r = await api('POST', `/api/games/${g.id}/direct/tunables/keep`, { file: d.file, name: d.name, key: d.key, value: Number(d.v) });
+    DX.tunList = await api('GET', `/api/games/${g.id}/direct/tunables`);
+    toast(`${d.name}.${d.key}: ${r.was} → ${r.now} in ${d.file}`);
+    dxRefresh();
+  },
+  'dx-watch-remove': async (d) => { const g = dxGame(), s = dxD(g).systems.find((x) => x.id === d.sys); await api('PATCH', `/api/games/${g.id}/direct/systems/${s.id}`, { watch: s.watch.filter((w) => w.id !== d.wid) }); setTimeout(() => dxSync(), 200); },
+  'dx-sys-delete': (d) => confirmModal('Delete this lens?', 'Only the lens goes: nothing in the game changes.', 'Delete', async () => { await api('DELETE', `/api/games/${S.gameId}/direct/systems/${d.id}`); DX.focus = null; dxSync(); }),
+  'dx-agent': (d) => { const g = dxGame(); DX.side = 'agents'; DX.focus = { ...(DX.focus || {}), agent: DX.focus?.agent === d.id ? null : d.id }; dxSide(g, true); },
+  'dx-agent-stop': (d) => api('POST', `/api/games/${S.gameId}/direct/sessions/${d.id}/stop`),
+  'dx-agent-close': (d) => confirmModal('Close this agent?', 'Its conversation ends; the next note to this moment or system starts a fresh agent. Its changes stay until you keep or discard them.', 'Close', () => api('DELETE', `/api/games/${S.gameId}/direct/sessions/${d.id}`)),
+  'dx-keep': () => {
+    modal({ title: 'Keep this pass', body: '<label class="field"><span>What it is (the commit message)</span><input id="dx-keep-msg" placeholder="e.g. The reveal: flicker, then the bulb dies"></label><p class="hint">Committed on branch ballast/direct. Send it to the game when you want the team to have it.</p>', actions: [{ label: 'Keep', kind: 'primary', onClick: async () => { const r = await api('POST', `/api/games/${S.gameId}/direct/keep`, { message: $('#dx-keep-msg').value }); toast(`Kept ${r.files} file${r.files === 1 ? '' : 's'} (${r.commit})`); dxRefresh(); } }] });
+  },
+  'dx-discard': () => confirmModal('Discard the changes?', "Every change the agents made since the last keep is thrown away, and the game reloads as it was. This can't be undone.", 'Discard', async () => { await api('POST', `/api/games/${S.gameId}/direct/discard`); dxRefresh(); }),
+  'dx-send': () => confirmModal('Send the kept pass to the game?', 'Ballast pushes it as a branch to the game\'s repo and puts a ticket on the board for an agent to merge it.', 'Send', async () => { const r = await api('POST', `/api/games/${S.gameId}/direct/send`); toast(`Sent as ${r.branch}; ticket #${r.task}`); dxRefresh(); }),
+  'dx-refresh': async () => { const r = await api('POST', `/api/games/${S.gameId}/direct/refresh`); toast(`Up to date (${r.head})`); dxRefresh(); },
+};
+
 const ACTIONS = {
+  ...DX_ACTIONS,
   'studio': selectStudio,
   'setup-open': () => { $('.modal-back')?.remove(); openSetup(0); },
   'phone-open': () => { $('.modal-back')?.remove(); phoneModal(); },
@@ -6855,6 +7447,15 @@ function handleEvent(ev) {
     if (ev.stage === 'done') { pill.className = 'pill success vid-stage'; pill.textContent = `🎬 reviewed · ${ev.items} note${ev.items === 1 ? '' : 's'}`; line.textContent = 'Reviewed: the note with the review is below.'; }
     else if (ev.stage === 'error') { pill.className = 'pill error vid-stage'; pill.textContent = '🎬 review failed'; line.textContent = `${ev.error} The note goes out with the video attached.`; }
     else line.textContent = ev.stage;
+    return;
+  }
+  if (ev.type === 'direct') {
+    if (ev.gameId !== S.gameId || S.tab !== 'direct') return;
+    DX.live[ev.turnId] = ev.text;
+    const g = game(), s = g?.direct?.sessions.find((x) => x.id === ev.sid), t = s?.turns.find((x) => x.id === ev.turnId);
+    if (t && ev.files) t.files = ev.files;
+    dxReply(g);
+    if (DX.side === 'agents' && DX.focus?.agent === ev.sid) dxSide(g);
     return;
   }
   if (ev.type === 'ask') {

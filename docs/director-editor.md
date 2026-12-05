@@ -1,54 +1,110 @@
-# The director's editor (plan)
+# The director's editor
 
-A place in Ballast where the director loads a level of their game, looks around it with its real textures and lighting, goes to one moment (the cryptid reveal in Cryptid Hunter, say), and directs it: where the camera sits, when the light dies, how the creature moves, how long the pause before the sting lasts. They describe what they want, agents build it, and the moment replays from a few seconds before so it can be judged again. Test, iterate, test, iterate. Agentic first, with enough traditional editor power (camera, timeline, inspector) to point at exactly what they mean.
+Ballast's long-term aim is a scene editor for the director, in the spirit of Unreal's or Unity's, that is agentic first. The director drops into a level and looks around it with its real lighting and textures. They can see the systems running in it, select a moment where it happens and talk to the agent that owns it. A change shows up live: "let the light flash a bit, then go out in that room". Then they watch the moment again. Spend and agent counts stay on screen throughout.
 
-Status: proposal. Nothing here is built yet, apart from one seed: moment tickets now ask agents for a start point a few seconds before each moment.
+Underneath it sit three pipelines this editor drives: assets, animation, and moment-to-moment gameplay.
+
+Status: **the first version is built** (the Direct tab). This page covers what it does, how it works, and what comes next.
 
 ## The idea: the game is the viewport
 
-Ballast doesn't grow its own renderer. It would never match the game's own lighting, shaders and post-processing, and it would be a second engine to keep in sync. Instead, the running game is the viewport, and Ballast is the editor around it:
+Ballast doesn't grow its own renderer. Its own renderer would never match the game's lighting, shaders, baked maps and post-processing, and it would be a second engine to keep in sync. Instead, the running game is the viewport, and Ballast is the editor around it. Everything the director sees is the real game, so what they approve is what ships. Baked lighting and textures look exactly as the game bakes them, because it *is* the game.
 
-- **Ballast** hosts the game in a **Direct** tab and supplies the editor panels: the scene outline, an inspector, a timeline for moments, camera bookmarks, notes and takes.
-- **The game** carries a small **director bridge**, a debug module agents build into it once (like the look kit). Ballast and the game talk through it: load this scene from this checkpoint, free camera, put the camera here, what did I click, play from 3 s before the reveal, set this tunable, capture this frame.
+## What's built: the Direct tab
 
-Everything the director sees is the real game, so what they approve is what ships.
+The **Direct** tab is on by default for games with the advanced pipeline. You can turn it off in Settings under Advanced.
 
-For web games (Cryptid Hunter is Vite + three.js), the game runs in an iframe and the bridge speaks `postMessage`. Ballast already has each cloud game's clone on this PC, so it can run the game's dev server and hot-reload as agents' branches land. Godot or Unity games would use the same messages over a local WebSocket from a debug add-on: later.
+**A live copy of the game.**
+- Ballast keeps a git worktree of the game on branch `ballast/direct`, at `<clone>.ballast/_direct`. It shares the clone's `node_modules` through a junction.
+- It runs the game's own Vite dev server from that worktree on a free local port, and the tab hosts the game page in a frame.
+- The director picks the page (for example `/tunnel.html?play`) from the pages the repo has.
+- Agents' edits hot-reload in place.
 
-## The bridge (v1 messages)
+**The director bridge.** This is a small script Ballast injects into the dev server's pages. Nothing is added to the game's code. Three.js announces its scenes and renderers to `__THREE_DEVTOOLS__`, so the bridge finds the main scene by itself and wraps the renderer, which means the director's cameras and overlays need no help from the game. While directing, the game's input and its page UI (menus, story cards, HUD) are held back. The **Game UI** box brings the UI back.
 
-Game → Ballast:
-- `ready`: scenes, checkpoints, moments the game knows, tunables, named cameras, animation clips.
-- `outline`: the scene's entities (id, name, kind, transform, parent), sent on load and on change.
-- `pick`: what the director clicked: entity id, world point, screen point.
-- `time`: the moment's clock (t, playing, rate) while a moment plays.
+**Cameras.**
+- **Play:** the game's own camera.
+- **Fly:** a free camera.
+  - WASD/QE to move.
+  - Drag to look.
+  - The wheel sets the speed.
+  - F focuses the selection.
+- **Top:** an orthographic view from above with a **cut** height, so ceilings come off and a level reads as a floor plan.
+  - Drag to pan.
+  - The wheel zooms.
 
-Ballast → game:
-- `load { scene, checkpoint }`, `play`, `pause`, `seek { t }`, `rate { x }`, `loop { from, to }`.
-- `camera { position, target, fov }`, `freecam { on }`, `cameraFrom { bookmark }`.
-- `select { id }`, `highlight { ids }`.
-- `set { tunable, value }`, for live tweaks (a moment's difficulty knobs, light intensity, a timing).
-- `capture` (a frame) and `record { seconds }` (a clip), returned as files Ballast keeps with the note.
+There are also a **Fog** toggle and a **Work light** for dark corners.
 
-## Phases
+**Selecting.** Click anything to select it. The selection card shows its name, its parents in the scene, its size and where it is. The **Scene** panel has the outline of named objects with a search box.
 
-1. **Look and point.** The Direct tab hosts the game with a free camera, a scene and checkpoint list, and camera bookmarks (saved shots). Click anything, then write a note: it becomes a ticket with the exact entity, camera pose, time and a capture attached, so "this lamp, from here, at this second" needs no description. Moments with a start point show a **Play from here** button.
-2. **Moments as timelines.** A moment becomes data in the game's repo (beats at times: camera cut, animation, sound, light change, line of dialogue) that the game plays. The tab shows it as a timeline: scrub it, loop a span, drag a beat to retime it. Small changes (timings, camera moves, values) are written straight to the data; bigger ones become tickets with the beat attached.
-3. **Inspect and tweak.** An inspector for the selected entity and the moment's tunables (the RGD difficulty knobs from mechanic moments, light and material values). Tweak live; **keep** writes the value back.
-4. **Animation.** Preview a named clip on the selected entity, scrub it, compare takes side by side, and describe a new animation as a ticket that comes back as a take to judge.
-5. **The loop, tightened.** "Direct this" sends a note to an agent. When its branch lands, the dev server reloads, the moment replays from its checkpoint on its own, and the new take sits next to the last one. The look critic judges takes against the moment's intent before the director sees them, as it does for art rounds.
-6. **Short narrative pieces.** Scenes, beats and dialogue from the moments catalog, strung into a short narrative experience directed shot by shot.
+**Systems: the designer's lens.** A system is a named lens such as "Thirst and water". It holds:
+- a **pattern** that finds its things in the scene. They are marked and labelled in every view, so the distribution of water bottles shows on the floor plan.
+- **watches**: expressions sampled twice a second, such as `__l01.hydration.value`. Each draws a sparkline with its rate and time-to-zero, so the pressure the system creates can be read.
+- **tunables**: the game's exported UPPER_CASE config objects, for example `HYDRATION` in `src/survival/hydration.js`. They are read live from the running game and edited live. **Keep** writes a value back to the source file and keeps its comment.
+- **notes** that stay with the system.
 
-## What exists that this builds on
+Ballast suggests a system's tunables from its name.
 
-- The **moments catalog** (story beats, mechanic moments with skills, intensity and knobs), and build tickets that now give each moment a start point.
-- **Look kit** and **gyms**: per-game look-development scenes and test scenes; Cryptid Hunter already has `developer.html`, `lookdev.html` and gym pages.
-- **Quality targets**, **sources** and the **image studio**, for references next to the viewport.
-- **Pipeline verdicts** with screenshots, video and audio, which a take's notes can reuse.
+**Moments in space.**
+- Moments from the catalog can be placed in the level: at the selection, at the player, or as a saved camera shot.
+- Placed moments show as pins in every view. Click a pin to go to that moment.
+- **Replay** opens the page at the moment's start point.
+- The **pacing strip** shows the moments' intensities in level order, so the emotional beats can be read as a curve.
 
-## Questions for the director
+**An agent per moment, system or scene.**
+- Write (or say: the mic uses the browser's speech recognition) what you want to see.
+- The note goes to that moment's or system's own Claude Code session in the worktree, along with the frame you see, what you clicked, the camera, and any game errors.
+- The agent edits the game and the page hot-reloads.
+- It replies in two or three sentences. It can also update the moment (its start point, say) or the system (pattern, watches, tunables).
+- Each session keeps its history, so "a bit more" makes sense.
 
-1. Start with Cryptid Hunter's first level and the cryptid reveal as the pilot?
-2. Run the game locally from Ballast's clone (instant reload; uses this PC) or from the latest web build (no dev server, slower loop)?
-3. Should timing and camera tweaks made in the editor be committed straight away, or always go through a ticket and review?
-4. Which non-web engines matter next (Godot, Unity), if any?
+**Spend, always in view.** The bar shows notes, tokens and cost for today and how many agents are working. The **Agents** panel shows each account's session and weekly use, plus each session's turns with their tokens and cost.
+
+**The pass.** The director's changes collect on `ballast/direct`.
+- **Keep** commits them.
+- **Discard** throws away what isn't kept.
+- **Send** pushes the pass as a `ballast/direct-<date>` branch and files a board ticket to merge it.
+- **Bring in latest** merges the game's main branch into the worktree.
+
+## How it works
+
+- `src/director.mjs`:
+  - the worktree, the dev server (a Vite config that loads the game's own config and adds the bridge)
+  - the pages list, the tunables scanner and write-back
+  - systems and their suggestions, agent sessions and their turns
+  - the pass (keep, discard, send, bring in latest), spend
+- `public/director-bridge.js`: runs in the game page. It talks to Ballast with `postMessage` and checks origins both ways. Commands:
+  - `mode`, `view`, `look`, `focus`, `select`, `outline`
+  - `markers`, `highlight`, `watch`, `tunables`, `set`
+  - `capture`, `teleport`, `reload`
+
+  It reports `ready`, `camera`, `pick`, `pin`, `values`, `errors`, hot reloads and captures.
+- `public/app.js` (`DX`, `dxSide`, `DX_ACTIONS`): the tab itself.
+- Frames sent with notes are kept in `~/.ballast/direct/<game>/<session>/`.
+
+Tested against Cryptid Hunter's first level in a real browser. Everything worked:
+- the scene was found (2,466 objects)
+- the top-down floor plan
+- the thirst system marking six water things and sampling hydration
+- HYDRATION read and set live
+- click-to-select
+- the outline
+- frame capture
+- placing a moment at the selection
+
+## Limits today
+
+- **Web games built with Vite and three.js only.** Godot and Unity need the same messages over a local WebSocket from a debug add-on.
+- **Frame rate is whatever this PC gives the game.** Integrated graphics can be slow on heavy levels.
+- **Agents run on the local Claude Code accounts** in the worktree. They use the game's permission mode (bypass permissions by default), and only inside the worktree.
+- **Moments don't play as data yet.** A moment's timing lives in code (for example `REVEAL_STAGING`). It is directed through tunables and notes rather than a timeline.
+
+## What's next
+
+1. **Moments as timelines.** A moment becomes data in the game's repo: beats at times (camera cut, animation, sound, light change, a line), which the game plays. The tab shows it as a timeline. You can scrub it, loop a span, or drag a beat to retime it. Small changes are written straight to the data. The bridge gains `play`, `pause`, `seek`, `loop` and `time`.
+2. **Takes.** Each agent turn on a moment records a short clip from its start point. The new take sits next to the last one. The look critic judges takes against the moment's intent before the director sees them, as it does for art rounds.
+3. **Progression across levels.** A system's tunables are compared across levels as a curve. The tutorial is generous and later levels tighten. The curve can be edited, and the system's watches can be compared level to level.
+4. **The moment map.** All levels' moments on one pacing curve, with intensity, kind and spacing, to check that the emotional beats land and nothing sags for too long.
+5. **Animation preview.** Play a named clip on the selection, scrub it, and compare takes. Describe a new animation, and it comes back as a take.
+6. **Asset pipeline in the editor.** Select a prop, see its source, art rounds and quality target, and send it for a new round. The new version hot-swaps into the scene.
+7. **Other engines.** A Godot add-on, then Unity, speaking the bridge's messages over a WebSocket.

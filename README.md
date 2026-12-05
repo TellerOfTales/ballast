@@ -222,7 +222,16 @@ A board can override the studio default. Images live in `concepts/<game>/<board>
 
 **3D tools.** Advanced games list the 3D tools agents may use (default *Blender, Blockbench*). Art tickets name them and say how to drive them without a screen: Blender headless with Python scripts (`blender -b -P script.py`) for modelling, imports, renders and scale sheets; Blockbench `.bbmodel` files are plain JSON, exported to glTF or OBJ. Cloud sessions have no Blender unless it's installed: add `apt-get install -y blender` (or the official build) to the cloud environment's setup script, otherwise each agent installs it and says so in its report. `.bbmodel` and `.vox` uploads count as models in Sources.
 
-**Next: the director's editor.** A plan for directing moments inside the running game (free camera, click to point, play from a few seconds before, timelines, live tweaks) is in [docs/director-editor.md](docs/director-editor.md). Nothing of it is built yet beyond the start points above.
+**Direct: the director's editor.** A **Direct** tab runs the game's own dev server from a worktree on `ballast/direct` and hosts the running game as the viewport. It works for Vite + three.js web games; turn it off under Advanced pipeline → Direct. A small bridge injected into the dev server's pages (nothing is added to the game's code) does the rest:
+- **Cameras:** the game's camera, a free camera (WASD/QE, drag to look), and a top-down floor plan with a cut height. Fog, work light and the game's own UI can each be turned on or off.
+- **Selection:** click to select anything; there's also a searchable scene outline.
+- **Systems:** lenses such as "Thirst and water". Each marks its things in the level, samples watches (with rate and time-to-zero), and reads and sets the game's UPPER_CASE tunables live. **Keep** writes a value back to the source.
+- **Moments in space:** pins placed at a selection, at the player or as a saved shot, with **Go to** and **Replay**. A pacing strip shows the level's intensity curve.
+- **An agent per moment, system or scene:** a Claude Code session in the worktree. Each note carries the frame you see and what you clicked, edits hot-reload, and the agent replies briefly.
+- **The pass:** **Keep** (commit), **Discard**, **Send** (pushes a branch and files a merge ticket) and **Bring in latest**.
+- **Spend:** today's tokens and cost and the number of working agents stay in the bar.
+
+What's built, how it works and what's next (timelines, takes, progression across levels, the moment map, animation, Godot/Unity) is in [docs/director-editor.md](docs/director-editor.md).
 
 ## Department notes
 
@@ -736,6 +745,7 @@ builds/<game>/<id>/   build.log + output/
 sources/<game>/       advanced pipeline: source files people made
 concepts/<game>/<b>/  image studio rounds, until kept or Done
 imagegen/             the saved ComfyUI workflow
+direct/<game>/<s>/    Direct tab: the frames sent with each agent note
 ```
 
 ## Code map
@@ -755,6 +765,7 @@ imagegen/             the saved ComfyUI workflow
 | `src/assets.mjs` | the asset list per game (files from git and Claude's catalog), kept current as the game's commits move |
 | `src/sources.mjs` | advanced pipeline: source files people made (upload, kinds and uses, matching to tickets, the `ballast/sources` branch, tickets with loops and scale sheets), and the free-sounds-first audio rule |
 | `src/moments.mjs` | advanced pipeline: the moments catalog (story and mechanic moments with RGD skills, intensity and knobs), Claude's drafted ideas, building a moment into a ticket with a start point |
+| `src/director.mjs` | the Direct tab: the `ballast/direct` worktree and its dev server, pages, the tunables scanner and write-back, systems, agent sessions per moment or system, the pass (keep, discard, send, bring in latest), spend |
 | `src/imagegen.mjs` | advanced pipeline: the image studio (boards and rounds, pruning, keeping as a target or source) through Codex with a ChatGPT sign-in, the OpenAI API, or ComfyUI |
 | `src/lookdev.mjs` | the look: reference roles, the look bible (extraction, notes, picks, versions), the look kit, the critic, the note visual tickets carry |
 | `src/pipeline.mjs` | Pipeline tab: one goal per track, cycles of tickets, builds when a cycle is done, Hit/Iterate verdicts, suggested goals |
@@ -766,6 +777,7 @@ imagegen/             the saved ComfyUI workflow
 | `src/worksplit.mjs` | work split with Jungle Studio per discipline, strict Jungle Engine mode and its PR file check, repo-wide maintenance tickets |
 | `src/loops.mjs` | Gameplay Loop tab: loop audit (six stage tests), where the work went, loop models and sliders, per-loop conversation, Lock In Changes |
 | `public/loopmath.js` | the formula engine for loop models (browser and server) |
+| `public/director-bridge.js` | injected into the game's dev-server pages: finds the three.js scene, the director's cameras, picking, markers, watches, live tunables, captures; talks to Ballast with `postMessage` |
 | `src/daily.mjs` | the daily update in each Feed, time away (welcome-back update), away work when a board runs low |
 | `src/away.mjs` | time away: which work needs the director, what agents are told |
 | `src/diagnostics.mjs` | read-only diagnostics snapshot for conversation mode: live agent state, accounts, board, errors, logs, schedules, live checks |

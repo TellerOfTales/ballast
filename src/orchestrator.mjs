@@ -524,7 +524,7 @@ export function updateGame(id, patch) {
   // The advanced pipeline: an opt-in per game, each part on or off on its own (README: Advanced pipeline).
   if (patch.advanced !== undefined) {
     const a = patch.advanced || {};
-    game.advanced = { on: !!a.on, sources: a.sources !== false, moments: a.moments !== false, concepts: a.concepts !== false, tools: a.tools === undefined ? (game.advanced?.tools ?? sources.DEFAULT_TOOLS) : String(a.tools || '').trim().slice(0, 200) };
+    game.advanced = { on: !!a.on, sources: a.sources !== false, moments: a.moments !== false, concepts: a.concepts !== false, direct: a.direct !== false, tools: a.tools === undefined ? (game.advanced?.tools ?? sources.DEFAULT_TOOLS) : String(a.tools || '').trim().slice(0, 200) };
   }
   if (patch.usagePolicy) {
     game.usagePolicy = policy.normalize(patch.usagePolicy);

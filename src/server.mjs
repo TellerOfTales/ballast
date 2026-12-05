@@ -23,6 +23,7 @@ import * as targets from './targets.mjs';
 import * as sources from './sources.mjs';
 import * as moments from './moments.mjs';
 import * as imagegen from './imagegen.mjs';
+import * as director from './director.mjs';
 import * as assets from './assets.mjs';
 import * as reports from './reports.mjs';
 import * as whisper from './whisper.mjs';
@@ -319,6 +320,25 @@ route('POST', '/api/games/:id/moments/generate', (p, body) => moments.generate(p
 route('PATCH', '/api/games/:id/moments/:m', (p, body) => moments.update(p.id, p.m, body));
 route('DELETE', '/api/games/:id/moments/:m', (p) => moments.remove(p.id, p.m));
 route('POST', '/api/games/:id/moments/:m/build', (p, body) => moments.build(p.id, p.m, body));
+// Direct tab: the director's editor around the running game (src/director.mjs).
+route('GET', '/api/games/:id/direct', (p) => director.status(p.id));
+route('POST', '/api/games/:id/direct/start', (p) => director.start(p.id));
+route('POST', '/api/games/:id/direct/stop', (p) => director.stop(p.id));
+route('PATCH', '/api/games/:id/direct', (p, body) => director.setPage(p.id, body));
+route('GET', '/api/games/:id/direct/tunables', (p) => director.scanTunables(p.id));
+route('POST', '/api/games/:id/direct/tunables/keep', (p, body) => director.keepTunable(p.id, body));
+route('POST', '/api/games/:id/direct/systems', (p, body) => director.addSystem(p.id, body));
+route('PATCH', '/api/games/:id/direct/systems/:s', (p, body) => director.updateSystem(p.id, p.s, body));
+route('DELETE', '/api/games/:id/direct/systems/:s', (p) => director.removeSystem(p.id, p.s));
+route('POST', '/api/games/:id/direct/sessions', (p, body) => director.openSession(p.id, body));
+route('POST', '/api/games/:id/direct/sessions/:s/note', (p, body) => director.note(p.id, p.s, body));
+route('POST', '/api/games/:id/direct/sessions/:s/stop', (p) => director.stopSession(p.id, p.s));
+route('DELETE', '/api/games/:id/direct/sessions/:s', (p) => director.closeSession(p.id, p.s));
+route('POST', '/api/games/:id/direct/keep', (p, body) => director.keep(p.id, body));
+route('POST', '/api/games/:id/direct/discard', (p) => director.discard(p.id));
+route('POST', '/api/games/:id/direct/send', (p) => director.send(p.id));
+route('POST', '/api/games/:id/direct/refresh', (p) => director.refresh(p.id));
+route('GET', '/api/games/:id/direct/spend', (p) => director.spend(p.id));
 // Image studio: boards of rounds, keep the one you want (src/imagegen.mjs).
 route('GET', '/api/imagegen', () => imagegen.status());
 route('PATCH', '/api/imagegen', (_, body) => imagegen.configure(body));
@@ -585,7 +605,7 @@ async function routeRequest(req, res, url, pathname, fileRead = false) {
     }
 
     // Artifacts are agent-written HTML: sandbox them so they can't act as the Ballast UI.
-    const files = pathname.match(/^\/files\/(artifacts|builds|attachments|studio|cloud|targets|sources|concepts)\/(.+)$/);
+    const files = pathname.match(/^\/files\/(artifacts|builds|attachments|studio|cloud|targets|sources|concepts|direct)\/(.+)$/);
     if (fileRead && !files) return send(res, 404, 'Not found');
     if (files) {
       const roots = { attachments: paths.games, studio: paths.studioAttachments, cloud: paths.cloud, targets: paths.targets };
@@ -642,6 +662,7 @@ server.listen(PORT, HOST, async () => {
   lookdev.init();
   moments.init();
   imagegen.init();
+  director.init();
   assets.init();
   daily.init();
   jungledocs.init();

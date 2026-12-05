@@ -46,6 +46,14 @@ function clean(m, p) {
   if (p.skills !== undefined) m.skills = skillList(p.skills);
   if (p.phase !== undefined) m.phase = PHASES[p.phase] ? p.phase : 'none';
   if (p.intensity !== undefined) m.intensity = Math.min(5, Math.max(0, Number(p.intensity) || 0));
+  // Where it is in the level (Direct tab): a point, a saved camera view, its start point (added to the
+  // page's address to start a few seconds before it), the page it's on, and its place in the level's order.
+  const point = (v) => (v && ['x', 'y', 'z'].every((k) => Number.isFinite(+v[k])) ? { x: +(+v.x).toFixed(3), y: +(+v.y).toFixed(3), z: +(+v.z).toFixed(3) } : null);
+  if (p.pos !== undefined) m.pos = point(p.pos);
+  if (p.view !== undefined) m.view = p.view && typeof p.view === 'object' && JSON.stringify(p.view).length < 2000 ? JSON.parse(JSON.stringify(p.view)) : null;
+  if (p.start !== undefined) m.start = String(p.start || '').trim().slice(0, 300);
+  if (p.page !== undefined) m.page = String(p.page || '').trim().slice(0, 300);
+  if (p.order !== undefined) m.order = Number.isFinite(+p.order) && p.order !== null && p.order !== '' ? +p.order : null;
 }
 
 export function add(gameId, body = {}) {

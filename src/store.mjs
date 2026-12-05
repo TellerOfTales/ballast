@@ -18,6 +18,7 @@ export const paths = {
   targets: path.join(HOME, 'targets'), // quality target images per game
   sources: path.join(HOME, 'sources'), // source files people made, per game (advanced pipeline)
   concepts: path.join(HOME, 'concepts'), // image studio scratch rounds, per game and board
+  direct: path.join(HOME, 'direct'), // the Direct tab: frames and notes of each moment or system agent, per game
   assets: path.join(HOME, 'assets'), // per-game asset index (file scan + AI catalog)
   studioAttachments: path.join(HOME, 'studio', 'attachments'),
   tmp: path.join(HOME, 'tmp'),
