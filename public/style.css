@@ -1255,3 +1255,7 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .dz-pgo { gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 @media (max-width: 1100px) { .dz-cols { grid-template-columns: 1fr; overflow: auto; } .dz-chat { border-right: 0; border-bottom: 1px solid var(--line); height: 65vh; } .dz-doc { overflow: visible; } }
 @media (max-width: 800px) { .dz-page { grid-template-columns: 1fr; } .dz-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 180px; } .dz-two { grid-template-columns: 1fr; } }
+
+/* Disk space (Studio) */
+.store-row { gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.store-left { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }

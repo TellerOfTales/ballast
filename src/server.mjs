@@ -17,6 +17,7 @@ import * as remote from './remote.mjs';
 import * as review from './review.mjs';
 import * as inbox from './inbox.mjs';
 import * as agentsettings from './agentsettings.mjs';
+import * as storage from './storage.mjs';
 import * as deptnotes from './deptnotes.mjs';
 import * as targets from './targets.mjs';
 import * as assets from './assets.mjs';
@@ -262,6 +263,10 @@ route('POST', '/api/games/:id/build', (p) => {
   return { started: true };
 });
 route('POST', '/api/games/:id/build/cancel', (p) => cancelBuild(p.id));
+// Disk space: archived games and leftover folders (src/storage.mjs).
+route('GET', '/api/storage', () => storage.report());
+route('POST', '/api/games/:id/free-space', (p, body) => storage.free(p.id, body || {}));
+route('POST', '/api/storage/leftovers', (p, body) => storage.removeLeftovers(body?.paths));
 // Undo a settings change an agent made (src/agentsettings.mjs).
 route('POST', '/api/games/:id/settings-changes/:change/undo', (p) => { agentsettings.undo(p.id, p.change); return { ok: true }; });
 

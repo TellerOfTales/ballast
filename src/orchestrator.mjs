@@ -524,6 +524,8 @@ export function updateGame(id, patch) {
   }
   // releaseOnly records another release of a game that's already shipped.
   if (patch.status && (patch.status !== game.status || (patch.releaseOnly && patch.status === 'shipped'))) setStatus(game, patch.status, patch.release);
+  // Archiving can free the game's repo copy and build outputs at once (src/storage.mjs).
+  if (patch.status === 'archived' && patch.freeSpace) setTimeout(() => import('./storage.mjs').then((s) => s.free(game.id, { clone: true, builds: true })).catch((err) => feedPost(game.id, { kind: 'error', text: `Freeing space failed: ${err.message}` })), 2000);
   if (patch.review) review.setGamePolicy(game, patch.review);
   if (patch.acceptBriefSuggestion && game.briefSuggestion) patch.brief = game.briefSuggestion;
   if (patch.acceptBriefSuggestion || patch.dismissBriefSuggestion) game.briefSuggestion = '';
@@ -570,6 +572,8 @@ function setStatus(game, status, release = {}) {
   } else {
     feedPost(game.id, { kind: 'system', text: was === 'archived' ? 'Game restored.' : was === 'shipped' ? 'Back in development: autopilot picks up open tasks again.' : 'Game resumed.' });
     setTimeout(() => { pump(); wakeIdle(game.id); }, 100);
+    // Its repo copy may have been freed while archived (src/storage.mjs): download it again.
+    if (was === 'archived') import('./storage.mjs').then((s) => s.ensureClone(game)).catch((err) => feedPost(game.id, { kind: 'error', text: `Restoring the repo failed: ${err.message}` }));
   }
 }
 

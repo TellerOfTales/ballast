@@ -312,7 +312,7 @@ function renderHead() {
       return unlinked ? `<button class="primary small" data-act="cloud-connect-all" title="Nothing can start until each cloud agent has a session">Connect ${unlinked} cloud session${unlinked > 1 ? 's' : ''}</button>` : '';
     })()}
     ${statusOf(g) !== 'active' ? `<span class="pill ${statusOf(g)}">${STATUS_LABEL[statusOf(g)]}${g.releases?.at(-1)?.version ? ` ${esc(g.releases.at(-1).version)}` : ''}</span>` : ''}
-    ${statusOf(g) === 'archived' ? `<button class="primary small" data-act="game-restore" data-id="${g.id}">Restore</button>` : ''}
+    ${statusOf(g) === 'archived' ? `<button class="primary small" data-act="game-restore" data-id="${g.id}">Restore</button><button class="ghost small" data-act="storage-free-game" data-id="${g.id}" title="Delete its repo copy and builds from this PC">Free up space</button>` : ''}
     ${RS.active && RS.gameId === g.id ? '<button class="pill error" data-act="tab" data-tab="feed" title="Back to the review">● recording review</button>' : ''}
     ${(g.priority ?? 2) !== 2 ? `<span class="pill">${PRIORITY[g.priority]} priority</span>` : ''}
     <span class="spacer"></span>
@@ -3155,6 +3155,7 @@ function studioShell() {
     <section><div class="section-head"><h3>Daily digest</h3><span class="hint">At the start of your working day${S.st.settings.reportWebhook ? ', also sent to your webhook' : ''}</span><button class="ghost small" data-act="digest-now">Digest now</button></div><div id="st-digest"></div></section>
     <section><div class="section-head"><h3>Weekly report</h3><span class="hint" id="st-weekly-hint"></span><button class="ghost small" data-act="weekly-now">Write this week's report</button></div><div id="st-weekly"></div></section>
     <section><div class="section-head"><h3>Games</h3><span class="hint">In development, shipped and archived</span><button class="ghost small" data-act="new-game">+ New game</button></div><div class="game-grid" id="st-games"></div><div id="st-portfolio"></div></section>
+    <section><div class="section-head"><h3>Disk space</h3><span class="hint">What archived games and leftover folders take on this PC</span><button class="ghost small" data-act="storage-check">Check again</button></div><div id="st-storage"></div></section>
     <section><div class="section-head"><h3>Audiences</h3><span class="hint">Bartle Audit: which of Bartle's eight player types each game serves best, and how to reach them</span><button class="ghost small" data-act="audit-run">Run Bartle Audit</button></div><div id="st-audiences"></div></section>
     <section><div class="section-head"><h3>Accounts &amp; limits</h3><span class="hint">Session = 5-hour limit · Weekly = 7-day limit · autopilot pauses an account above ${S.st.settings.limitGuardPct}% · games can set their own cap and rules (game Settings)</span></div><div class="acct-grid" id="st-accounts"></div></section>
     <section><div class="section-head"><h3>Usage reports</h3><span class="hint" id="st-reports-hint"></span><button class="ghost small" data-act="report-now">Report now</button></div><div class="card" id="st-reports"></div></section>
@@ -3165,6 +3166,51 @@ function studioShell() {
     </section>
     <section><div class="section-head"><h3>claude.ai artifacts</h3><button class="ghost small" data-act="cloud-track">+ Track a link</button></div><div id="st-cloud"></div></section>
   </div>`;
+}
+
+// --- Disk space (src/storage.mjs): measured on demand, since walking big repo copies takes a moment.
+const STORE = { data: null, loading: false, busy: null };
+const GB = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.max(0, Math.round(n / 1e6))} MB`);
+function loadStorage(force = false) {
+  if (STORE.loading || (STORE.data && !force)) return;
+  STORE.loading = true;
+  renderStorage();
+  api('GET', '/api/storage').then((d) => { STORE.data = d; }).catch((err) => { STORE.data = { error: err.message }; }).finally(() => { STORE.loading = false; renderStorage(); });
+}
+function renderStorage() {
+  const el = $('#st-storage');
+  if (!el) return;
+  if (!STORE.data && !STORE.loading) { loadStorage(); return; }
+  const d = STORE.data;
+  if (STORE.loading && !d) { el.innerHTML = '<p class="hint">Measuring…</p>'; return; }
+  if (d?.error) { el.innerHTML = `<p class="hint">Couldn't measure: ${esc(d.error)}</p>`; return; }
+  const freeable = (p) => (p.clone.keep ? 0 : p.clone.bytes) + p.builds.bytes + p.media.bytes;
+  const total = d.games.reduce((n, g) => n + freeable(g.parts), 0) + d.leftovers.filter((x) => !x.keep).reduce((n, x) => n + x.bytes, 0);
+  const html = `<div class="card">
+    ${d.games.length ? d.games.map((g) => { const p = g.parts; const sum = freeable(p); return `<div class="row store-row"><b class="grow">${esc(g.name)} <span class="pill archived">archived</span></b><span class="hint" style="margin:0">${GB(sum)} to free: repo copy ${p.clone.gone ? (g.freed?.cloneRemoved ? 'freed' : 'none') : `${GB(p.clone.bytes)}${p.clone.keep ? ' (kept)' : ''}`} · builds ${GB(p.builds.bytes)} · captures &amp; attachments ${GB(p.media.bytes)}</span>
+      <button class="ghost small" data-act="storage-free" data-id="${g.id}" ${sum ? '' : 'disabled'}>Free up space</button></div>${p.clone.keep ? `<div class="hint" style="margin:0 0 6px">The repo copy is kept: ${esc(p.clone.keep.split('\n')[0])}</div>` : ''}`; }).join('') : '<p class="hint" style="margin:0">No archived games.</p>'}
+    ${d.leftovers.length ? `<div class="store-left"><b>Left by removed games</b> <span class="hint" style="display:inline;margin:0">${GB(d.leftovers.reduce((n, x) => n + x.bytes, 0))}</span>
+      ${d.leftovers.map((x) => `<div class="hint" style="margin:2px 0">${esc(x.label)}: ${GB(x.bytes)}${x.keep ? ` · kept: ${esc(x.keep)}` : ''}</div>`).join('')}
+      <button class="ghost small" data-act="storage-leftovers" ${d.leftovers.some((x) => !x.keep) ? '' : 'disabled'}>Delete leftovers</button></div>` : ''}
+    <div class="hint" style="margin:8px 0 0">${total ? `${GB(total)} could be freed.` : 'Nothing to free.'} Active games aren't counted. ${STORE.loading ? 'Measuring again…' : ''}</div></div>`;
+  if (el._html !== html) { el._html = html; el.innerHTML = html; }
+}
+function freeSpaceModal(id) {
+  const g = (STORE.data?.games || []).find((x) => x.id === id);
+  if (!g) { loadStorage(true); toast('Measuring first. Try again in a moment.'); return; }
+  const p = g.parts;
+  modal({
+    title: `Free up space: ${g.name}`,
+    body: `<label class="check"><input type="checkbox" name="clone" ${p.clone.keep || p.clone.gone ? 'disabled' : 'checked'}><span>Repo copy · ${GB(p.clone.bytes)}<br><span class="hint" style="margin:0">${p.clone.keep ? `Kept: ${esc(p.clone.keep)}` : p.clone.gone ? 'Already freed.' : `Ballast's own copy of ${esc(p.clone.github || 'the GitHub repo')}. Downloaded again when you restore the game; nothing on GitHub changes.`}</span></span></label>
+      <label class="check"><input type="checkbox" name="builds" ${p.builds.bytes ? 'checked' : 'disabled'}><span>Build outputs · ${GB(p.builds.bytes)}<br><span class="hint" style="margin:0">The playable builds. Their logs and the build history stay; you can build again after restoring.</span></span></label>
+      <label class="check"><input type="checkbox" name="media" ${p.media.bytes ? '' : 'disabled'}><span>Captures, attachments and quality targets · ${GB(p.media.bytes)}<br><span class="hint" style="margin:0">Screenshots and clips from agents, files you attached, reference images. Some are the only copy, so this one is off unless you tick it. This can't be undone.</span></span></label>`,
+    actions: [{ label: 'Cancel' }, { label: 'Free up space', kind: 'danger', onClick: async (root) => {
+      const v = formData(root);
+      const r = await api('POST', `/api/games/${id}/free-space`, { clone: !!v.clone, builds: !!v.builds, media: !!v.media });
+      toast(r.bytes ? `Freed ${GB(r.bytes)}.` : 'Nothing was freed.');
+      loadStorage(true);
+    } }],
+  });
 }
 
 function renderStudio() {
@@ -3183,6 +3229,7 @@ function renderStudio() {
   $('#st-games').innerHTML = live.map(gameCard).join('') || '<p class="hint">Everything is archived. Restore a game from the table below, or start a new one.</p>';
   $('#st-overview').innerHTML = overviewPanel();
   $('#st-portfolio').innerHTML = portfolioTable();
+  renderStorage();
   $('#st-audiences').innerHTML = audiencesPanel();
   $('#st-digest').innerHTML = digestPanel();
   $('#st-weekly').innerHTML = weeklyPanel();
@@ -6054,9 +6101,27 @@ const ACTIONS = {
   'game-ship': (d) => shipModal(d.id),
   'game-archive': (d) => {
     const g = S.st.games.find((x) => x.id === d.id);
-    confirmModal(`Archive ${g.name}?`, 'Queued work is cleared and nothing runs on it any more. Its board, feed, builds and stats are kept, and you can restore it any time.', 'Archive', () => api('PATCH', `/api/games/${d.id}`, { status: 'archived' }));
+    const cloud = g.runner === 'cloud' && g.github;
+    modal({
+      title: `Archive ${g.name}?`,
+      body: `<p>Queued work is cleared and nothing runs on it any more. Its board, feed, build history and stats are kept, and you can restore it any time.</p>
+        <label class="check"><input type="checkbox" name="freeSpace" checked><span>Free its space on this PC<br><span class="hint" style="margin:0">${cloud ? `Deletes Ballast's copy of ${esc(g.github)} (downloaded again when you restore; kept if it has commits that aren't on GitHub) and the build outputs.` : 'Deletes the build outputs. Your repo folder is never touched.'} Captures and attachments stay; you can free those from the Studio's Disk space.</span></span></label>`,
+      actions: [{ label: 'Cancel' }, { label: 'Archive', kind: 'danger', onClick: async (root) => { await api('PATCH', `/api/games/${d.id}`, { status: 'archived', freeSpace: !!formData(root).freeSpace }); STORE.data = null; } }],
+    });
   },
-  'game-restore': (d) => api('PATCH', `/api/games/${d.id}`, { status: 'active' }),
+  'game-restore': (d) => api('PATCH', `/api/games/${d.id}`, { status: 'active' }).then(() => { STORE.data = null; }),
+  'storage-check': () => loadStorage(true),
+  'storage-free': (d) => freeSpaceModal(d.id),
+  'storage-free-game': async (d) => { if (!STORE.data?.games?.some((x) => x.id === d.id)) { toast('Measuring…'); STORE.loading = false; STORE.data = await api('GET', '/api/storage'); } freeSpaceModal(d.id); },
+  'storage-leftovers': () => {
+    const list = (STORE.data?.leftovers || []).filter((x) => !x.keep);
+    if (!list.length) return;
+    modal({
+      title: 'Delete leftovers?',
+      body: `<p>These folders belong to games that are no longer in Ballast. They're deleted for good:</p><ul>${list.map((x) => `<li>${esc(x.label)} · ${GB(x.bytes)}</li>`).join('')}</ul>`,
+      actions: [{ label: 'Cancel' }, { label: `Delete ${GB(list.reduce((n, x) => n + x.bytes, 0))}`, kind: 'danger', onClick: async () => { const r = await api('POST', '/api/storage/leftovers', { paths: list.map((x) => x.path) }); toast(`Freed ${GB(r.bytes)}.`); loadStorage(true); } }],
+    });
+  },
   'toggle-archived': () => { S.showArchived = !S.showArchived; renderSide(); },
   'audit-run': auditModal,
   'audit-delete': (d) => api('DELETE', `/api/audits/${d.id}`),
