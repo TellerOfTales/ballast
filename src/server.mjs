@@ -20,6 +20,9 @@ import * as agentsettings from './agentsettings.mjs';
 import * as storage from './storage.mjs';
 import * as deptnotes from './deptnotes.mjs';
 import * as targets from './targets.mjs';
+import * as sources from './sources.mjs';
+import * as moments from './moments.mjs';
+import * as imagegen from './imagegen.mjs';
 import * as assets from './assets.mjs';
 import * as reports from './reports.mjs';
 import * as whisper from './whisper.mjs';
@@ -305,6 +308,25 @@ route('POST', '/api/games/:id/targets', (p, body) => targets.add(p.id, body));
 route('POST', '/api/games/:id/targets/share', (p) => targets.share(p.id));
 route('PATCH', '/api/targets/:id', (p, body) => targets.update(p.id, body));
 route('DELETE', '/api/targets/:id', (p) => targets.remove(p.id));
+// Advanced pipeline: source files and the moments catalog.
+route('POST', '/api/games/:id/sources', (p, body) => sources.add(p.id, body));
+route('POST', '/api/games/:id/sources/share', (p) => sources.share(p.id));
+route('PATCH', '/api/sources/:id', (p, body) => sources.update(p.id, body));
+route('DELETE', '/api/sources/:id', (p) => sources.remove(p.id));
+route('POST', '/api/games/:id/sources/:src/ticket', (p, body) => sources.makeTicket(p.id, p.src, body));
+route('POST', '/api/games/:id/moments', (p, body) => moments.add(p.id, body));
+route('POST', '/api/games/:id/moments/generate', (p, body) => moments.generate(p.id, body));
+route('PATCH', '/api/games/:id/moments/:m', (p, body) => moments.update(p.id, p.m, body));
+route('DELETE', '/api/games/:id/moments/:m', (p) => moments.remove(p.id, p.m));
+route('POST', '/api/games/:id/moments/:m/build', (p, body) => moments.build(p.id, p.m, body));
+// Image studio: boards of rounds, keep the one you want (src/imagegen.mjs).
+route('GET', '/api/imagegen', () => imagegen.status());
+route('PATCH', '/api/imagegen', (_, body) => imagegen.configure(body));
+route('POST', '/api/games/:id/concepts', (p, body) => imagegen.create(p.id, body));
+route('PATCH', '/api/games/:id/concepts/:b', (p, body) => imagegen.update(p.id, p.b, body));
+route('DELETE', '/api/games/:id/concepts/:b', (p) => imagegen.close(p.id, p.b));
+route('POST', '/api/games/:id/concepts/:b/round', (p, body) => imagegen.round(p.id, p.b, body));
+route('POST', '/api/games/:id/concepts/:b/keep/:img', (p, body) => imagegen.keep(p.id, p.b, p.img, body));
 route('POST', '/api/games/:id/tidy-transcript', (p, body) => orch.tidyTranscript(p.id, body));
 route('POST', '/api/games/:id/ask', (p, body) => askMode.ask(p.id, body));
 route('POST', '/api/games/:id/ask/reset', (p) => askMode.reset(p.id));
@@ -563,7 +585,7 @@ async function routeRequest(req, res, url, pathname, fileRead = false) {
     }
 
     // Artifacts are agent-written HTML: sandbox them so they can't act as the Ballast UI.
-    const files = pathname.match(/^\/files\/(artifacts|builds|attachments|studio|cloud|targets)\/(.+)$/);
+    const files = pathname.match(/^\/files\/(artifacts|builds|attachments|studio|cloud|targets|sources|concepts)\/(.+)$/);
     if (fileRead && !files) return send(res, 404, 'Not found');
     if (files) {
       const roots = { attachments: paths.games, studio: paths.studioAttachments, cloud: paths.cloud, targets: paths.targets };
@@ -618,6 +640,8 @@ server.listen(PORT, HOST, async () => {
   devpipe.init();
   gddtree.init();
   lookdev.init();
+  moments.init();
+  imagegen.init();
   assets.init();
   daily.init();
   jungledocs.init();

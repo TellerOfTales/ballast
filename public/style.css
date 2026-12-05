@@ -412,6 +412,7 @@ button.pill { cursor: pointer; }
 .targets-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
 .target-card { padding: 8px; }
 .target-card .cap { width: 100%; }
+.target-words { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cap-badge { position: absolute; top: 6px; left: 6px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; padding: 1px 6px; border-radius: 4px; }
 .target-cap { border-color: var(--accent); }
 .drop-hint { border: 1px dashed var(--line-2); border-radius: var(--radius); padding: 22px; text-align: center; color: var(--muted); font-size: 13px; }
@@ -1259,3 +1260,20 @@ a.btn.primary:hover { filter: brightness(1.08); }
 /* Disk space (Studio) */
 .store-row { gap: 8px; flex-wrap: wrap; margin: 6px 0; }
 .store-left { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+/* Advanced pipeline: source files and moments */
+.src-prev { width: 100%; height: 150px; object-fit: cover; border-radius: 6px; background: #0a0c0f; display: block; }
+.src-icon { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 40px; color: var(--muted); }
+.src-icon span { font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+[data-source-drop].drag .drop-hint, [data-source-drop].drag .targets-grid { outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: var(--radius); }
+.moment-card { margin-bottom: 8px; }
+.moment-card.idea { border-style: dashed; }
+.moment-card.cut { opacity: .6; }
+.intensity { letter-spacing: 1px; color: var(--accent); font-size: 11px; margin-right: 4px; }
+.rgd { margin: 4px 0 10px; }
+.rgd summary { cursor: pointer; margin-bottom: 8px; }
+/* Image studio */
+.concept-board { margin-top: 12px; }
+.concept-round { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+.concept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.concept-img img { width: 100%; aspect-ratio: 1; object-fit: contain; background: #0a0c0f; border-radius: 6px; cursor: zoom-in; display: block; }
+.concept-img.kept img { outline: 2px solid var(--accent); }

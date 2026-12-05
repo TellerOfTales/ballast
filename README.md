@@ -188,11 +188,41 @@ Each department tab has a **Quality targets** section for reference images (or c
 - **Agents' captures:** agents are told to meet the bar without copying, frame their captures like the closest target, and say how close they got.
 - **In review:** review cards show the matching **target** next to the agent's **result**.
 
+**Say what each target is for.** Besides what to match, each target takes an **Intention** (what it's for: where it applies, the feeling, the job it does, as long as you like) and **What I like about it** (specifically what you like; "I just like it" is fine). Agents, the look bible and the look critic get both with every ticket that uses the target, and the critic judges a round by them.
+
+**Targets learn.** When the look critic judges an art round, it also reads the round against each reference: what already matches, what's still missing, and, when the round taught something lasting, a rule ("rust stays desaturated, #7a5a46, never orange"). The rules collect on the target as **Learned so far** (newest first, no repeats, at most 12), and every later ticket and critique that uses the target gets them and its last reading, so each round starts from what earlier rounds learned. Edit or delete them in the target dialog; the card shows how many there are and the last score.
+
 **Tagging assets.** In the target dialog, pick a **category** (Characters, Level design, Props, Vehicles, UI, VFX, Animation, Audio, Materials & textures), then search the game's assets and tick the ones the target applies to. Agents get the asset names and their defining files with the target, and tasks that mention a tagged asset get that target.
 
 The asset list comes from two places, and Ballast keeps both current on its own, so there's nothing to scan before you tag a target:
 - **Asset files** in the game's latest code (models, textures, prefabs, scenes, audio), listed from git every 10 minutes. Free.
 - **An asset catalog** Claude builds by reading the game: what's in it, named the way a player would name it, with the files that define it. This is what makes code-built games searchable. Ballast builds it once in the background for each active game, then follows the game's commits. Renamed and deleted files update the list on the spot. Changes that can't touch assets (docs, tests, lockfiles) are skipped. Other changes get a short Sonnet pass over only the changed files, which adds, renames and removes assets, at most every 3 hours per game (`settings.assetRefreshHours`). Additions and removals are posted to the Feed. In the picker, **Update now** picks up the latest code right away, and **Rescan from scratch** has Claude read the whole game again. `settings.assetAutoUpdate: false` turns the background updates off.
+
+## Advanced pipeline
+
+An opt-in per game, for when you want a human hand in the work. Turn it on in the game's **Settings → Advanced pipeline**, with each part on or off on its own; the rest of the game runs as before.
+
+**Sources.** A tab for files people made for the game: textures, drawings and concept art, FBX and other 3D models, sounds, music, images, scripts. Drop files on it or use **Add files** (any size, uploaded with progress). Each file has a kind (guessed from its name), **how agents use it** (*use it as it is*, *build from it*, or *reference only*), what it is and what it's for, where it goes, its real-world scale, whether it must loop, tags, and **who made it**. A file can be paired with another (a model with the drawing it came from).
+- **On tickets:** a ticket whose words match a file's title, where or tags gets the file with its instructions. Local agents open it on this PC; cloud agents read it from a `ballast/sources` branch of the game's repo (never `main`; files over 100 MB stay on this PC). Agents can look files up with `source_files`.
+- **Make a ticket** puts one on the board shaped by the file: music loops seamlessly (with the loop points reported) and is wired to its moment; textures import with the right colour space; models import at true scale; a model or drawing gets a **scale sheet**: orthographic front and side renders next to its pair (or a 1.8 m human silhouette) on a 1 m grid.
+- **Credit:** every ticket that uses a file asks the agent to credit its maker in `CREDITS.md`, so the human authorship in the game's art and audio is on record (work made with no human in the loop may not be protected by copyright).
+
+**Audio, on every game.** Audio tickets carry the studio's rule: the director's own audio first; otherwise free sounds from the internet before anything made from scratch (CC0 first: freesound.org, Kenney, OpenGameArt, Sonniss, Pixabay; then CC-BY; never NC or ND), each recorded in `CREDITS.md`; and music, ambience and looping sounds loop seamlessly, with the loop points reported.
+
+**Moments.** A tab for the catalog of moments players remember: story beats, player moments, set pieces, dialogue and scripts, Easter eggs. Write one (where it goes, what sets it off, what the player should feel, what happens), paste a script or load a `.txt`, `.md` or `.fountain` file, or **Draft ideas with Claude**: it reads the GDD, the brief, the game and the catalog and drafts moments that fit, which arrive as ideas to **Keep** or **Drop**. **Build it** puts a ticket on the board to build the moment into its place and record a video of it; the moment shows *Being built*, then *Built* when the ticket is done. Tickets that work on a place get the moments that belong there, and agents can read the catalog with `moments_catalog`.
+- **Mechanic moments** (kinds *tension*, *challenge*, *mastery*, *breather*) are designed the Rational Game Design way: the **skills** they test (reaction, precision, timing, perception, spatial, planning, management, memory, deduction, composure, social), the **mechanics** under constraint, **intensity** 1 to 5 (for pacing, with breathers between peaks), where they sit in the skill's arc (*introduce*, *practise*, *twist*, *master*), the **difficulty knobs** with values, and what failing costs. Their build tickets ask for those knobs as named tunables in one place.
+- **Start points.** Every moment's ticket asks for a checkpoint or debug start a few seconds before the moment, and for the agent to say how to start there, so a moment can be replayed and judged again without playing up to it. This is the first step towards the [director's editor](docs/director-editor.md).
+
+**Image studio.** A **Concepts** tab makes concept art, references, textures (seamless and tileable) and sprites (transparent background). Write what you want to see, pick how many per round (1 to 4) and whether to follow the look bible, then iterate: pick an image and **Another round from this** with a note ("longer arms"), or start fresh. Nothing is kept by accident: only the last four rounds keep their images (plus any image a later round started from), and **Done** deletes the board's scratch. **Keep** turns an image into a **quality target** (with its intention and what you like) or a **source file** (*use as it is* puts a sprite straight into the game). Kept images record the model, the prompt and that you directed them, and their tickets credit them that way in `CREDITS.md`. Set the image maker in **Studio → Image studio**:
+- **ChatGPT account (Codex).** Uses the Codex CLI signed in with your ChatGPT plan, and its built-in image tool (gpt-image-2). No API key. Images count toward the plan's Codex limits, at roughly 3 to 5 times the rate of ordinary turns. Ballast runs `codex exec` in the board's folder with only workspace writes allowed and strips any API key from its environment, so it can only use your sign-in.
+- **OpenAI API key.** Billed per image on your OpenAI Platform account; the key stays on this PC and is never sent to the browser. Quality low is cheap for exploring.
+- **ComfyUI (Stable Diffusion).** Your own ComfyUI (default `http://127.0.0.1:8188`). Paste a workflow exported with **Save (API format)** whose text node contains `{{prompt}}`; optional `{{negative}}`, `"{{seed}}"`, `"{{width}}"`, `"{{height}}"`, and `{{image}}` in a LoadImage node to iterate on a picked image.
+
+A board can override the studio default. Images live in `concepts/<game>/<board>/` until kept.
+
+**3D tools.** Advanced games list the 3D tools agents may use (default *Blender, Blockbench*). Art tickets name them and say how to drive them without a screen: Blender headless with Python scripts (`blender -b -P script.py`) for modelling, imports, renders and scale sheets; Blockbench `.bbmodel` files are plain JSON, exported to glTF or OBJ. Cloud sessions have no Blender unless it's installed: add `apt-get install -y blender` (or the official build) to the cloud environment's setup script, otherwise each agent installs it and says so in its report. `.bbmodel` and `.vox` uploads count as models in Sources.
+
+**Next: the director's editor.** A plan for directing moments inside the running game (free camera, click to point, play from a few seconds before, timelines, live tweaks) is in [docs/director-editor.md](docs/director-editor.md). Nothing of it is built yet beyond the start points above.
 
 ## Department notes
 
@@ -703,6 +733,9 @@ artifacts/<game>/     published artifacts
 look/<game>/          the look bible, bible.md and every version
 designs/<id>/         game design mode: design.json (design + conversation), history.json (undo)
 builds/<game>/<id>/   build.log + output/
+sources/<game>/       advanced pipeline: source files people made
+concepts/<game>/<b>/  image studio rounds, until kept or Done
+imagegen/             the saved ComfyUI workflow
 ```
 
 ## Code map
@@ -720,6 +753,9 @@ builds/<game>/<id>/   build.log + output/
 | `public/design.js` | the Game design page and the GDD tab's Design view |
 | `src/workbench.mjs` | the director's workbench: gyms for systems, art subjects with iteration rounds, the critic and variant picks on rounds |
 | `src/assets.mjs` | the asset list per game (files from git and Claude's catalog), kept current as the game's commits move |
+| `src/sources.mjs` | advanced pipeline: source files people made (upload, kinds and uses, matching to tickets, the `ballast/sources` branch, tickets with loops and scale sheets), and the free-sounds-first audio rule |
+| `src/moments.mjs` | advanced pipeline: the moments catalog (story and mechanic moments with RGD skills, intensity and knobs), Claude's drafted ideas, building a moment into a ticket with a start point |
+| `src/imagegen.mjs` | advanced pipeline: the image studio (boards and rounds, pruning, keeping as a target or source) through Codex with a ChatGPT sign-in, the OpenAI API, or ComfyUI |
 | `src/lookdev.mjs` | the look: reference roles, the look bible (extraction, notes, picks, versions), the look kit, the critic, the note visual tickets carry |
 | `src/pipeline.mjs` | Pipeline tab: one goal per track, cycles of tickets, builds when a cycle is done, Hit/Iterate verdicts, suggested goals |
 | `src/gddtree.mjs` | GDD tree and web: subsections per section, connections between parts (feeds, needs, pulls against), breakdowns and maps from the GDD and code, notes that become GDD drafts, part levels |

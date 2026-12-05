@@ -331,6 +331,10 @@ function renderHead() {
     <button class="ghost small" data-act="wake" title="Hand open board tasks to idle agents now">Wake idle</button>${awayPill()}`;
 }
 
+// The advanced pipeline's parts: each one is used only when the game has it on.
+const adv = (g) => ({ on: false, sources: true, moments: true, concepts: true, ...(g?.advanced || {}) });
+const advOn = (g, part) => adv(g).on && adv(g)[part];
+
 function renderTabs() {
   const g = game();
   if (S.view !== 'game' || !g || !S.st.accounts.length) { $('#tabs').innerHTML = ''; return; }
@@ -345,6 +349,9 @@ function renderTabs() {
   const main = [
     ['pipeline', 'Pipeline', pipeWaiting || ''],
     ['gdd', 'GDD', (g.gdd?.drafts || []).filter((x) => x.status === 'review').length || ''],
+    ...(advOn(g, 'sources') ? [['sources', 'Sources', (S.st.sources || []).filter((x) => x.gameId === g.id).length || '']] : []),
+    ...(advOn(g, 'concepts') ? [['concepts', 'Concepts', (g.concepts || []).filter((b) => b.rounds.at(-1)?.status === 'making').length || '']] : []),
+    ...(advOn(g, 'moments') ? [['moments', 'Moments', (g.moments || []).filter((m) => m.status === 'idea' && m.by === 'Claude').length || '']] : []),
     ['builds', 'Builds', ''],
     ['feed', 'Feed', ''],
     ['board', 'Board', open || ''],
@@ -500,6 +507,15 @@ function buildShell() {
     case 'builds':
       v.innerHTML = '<div class="scroll pad" style="flex:1" id="builds"></div>';
       break;
+    case 'sources':
+      v.innerHTML = '<div class="scroll pad" style="flex:1" id="sources"></div>';
+      break;
+    case 'moments':
+      v.innerHTML = '<div class="scroll pad" style="flex:1" id="moments"></div>';
+      break;
+    case 'concepts':
+      v.innerHTML = '<div class="scroll pad" style="flex:1" id="concepts"></div>';
+      break;
     case 'perf':
       v.innerHTML = '<div class="scroll pad perf" style="flex:1" id="perf"></div>';
       delete PERF.data[g.id]; // fresh runs each time the tab opens
@@ -561,6 +577,9 @@ function renderLive() {
     case 'sections': renderSections(); break;
     case 'gdd': ({ doc: renderGdd, sections: renderSections, roadmap: renderRoadmap, tree: renderTree, web: renderWeb })[S.gddView || 'tree']?.(); break;
     case 'builds': renderBuilds(); break;
+    case 'sources': renderSources(); break;
+    case 'moments': renderMoments(); break;
+    case 'concepts': renderConcepts(); break;
     case 'artifacts': renderArtifacts(); renderCloudArtifacts(); break;
   }
 }
@@ -3155,6 +3174,7 @@ function studioShell() {
     <section><div class="section-head"><h3>Daily digest</h3><span class="hint">At the start of your working day${S.st.settings.reportWebhook ? ', also sent to your webhook' : ''}</span><button class="ghost small" data-act="digest-now">Digest now</button></div><div id="st-digest"></div></section>
     <section><div class="section-head"><h3>Weekly report</h3><span class="hint" id="st-weekly-hint"></span><button class="ghost small" data-act="weekly-now">Write this week's report</button></div><div id="st-weekly"></div></section>
     <section><div class="section-head"><h3>Games</h3><span class="hint">In development, shipped and archived</span><button class="ghost small" data-act="new-game">+ New game</button></div><div class="game-grid" id="st-games"></div><div id="st-portfolio"></div></section>
+    <section id="st-imagegen-sec"><div class="section-head"><h3>Image studio</h3><span class="hint">How games' Concepts tabs make images: your ChatGPT account through Codex, an OpenAI API key, or ComfyUI</span></div><div id="st-imagegen"></div></section>
     <section><div class="section-head"><h3>Disk space</h3><span class="hint">What archived games and leftover folders take on this PC</span><button class="ghost small" data-act="storage-check">Check again</button></div><div id="st-storage"></div></section>
     <section><div class="section-head"><h3>Audiences</h3><span class="hint">Bartle Audit: which of Bartle's eight player types each game serves best, and how to reach them</span><button class="ghost small" data-act="audit-run">Run Bartle Audit</button></div><div id="st-audiences"></div></section>
     <section><div class="section-head"><h3>Accounts &amp; limits</h3><span class="hint">Session = 5-hour limit · Weekly = 7-day limit · autopilot pauses an account above ${S.st.settings.limitGuardPct}% · games can set their own cap and rules (game Settings)</span></div><div class="acct-grid" id="st-accounts"></div></section>
@@ -3166,6 +3186,145 @@ function studioShell() {
     </section>
     <section><div class="section-head"><h3>claude.ai artifacts</h3><button class="ghost small" data-act="cloud-track">+ Track a link</button></div><div id="st-cloud"></div></section>
   </div>`;
+}
+
+// --- Image studio (src/imagegen.mjs): settings on the Studio page, boards on a game's Concepts tab.
+const IMGEN = { data: null, loading: false };
+const IMG_PROVIDERS = { codex: 'ChatGPT account (Codex)', openai: 'OpenAI API key', comfy: 'ComfyUI (Stable Diffusion)' };
+const IMG_KINDS = { concept: 'Concept art', reference: 'Reference', texture: 'Texture (tileable)', sprite: 'Sprite (transparent background)' };
+function loadImagegen(force = false) {
+  if (IMGEN.loading || (IMGEN.data && !force)) return;
+  IMGEN.loading = true;
+  api('GET', '/api/imagegen').then((d) => { IMGEN.data = d; }).catch((err) => { IMGEN.data = { error: err.message }; }).finally(() => { IMGEN.loading = false; renderImagegenSettings(); });
+}
+function renderImagegenSettings() {
+  const el = $('#st-imagegen');
+  if (!el) return;
+  if (el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  if (!IMGEN.data) { loadImagegen(); el.innerHTML = '<p class="hint">Loading…</p>'; return; }
+  const d = IMGEN.data;
+  if (d.error) { el.innerHTML = `<p class="hint">Couldn't load: ${esc(d.error)}</p>`; return; }
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+  const html = `<form class="card" id="imagegen-form">
+    <div class="two">
+      <label class="field"><span>Make images with</span><select name="provider">${Object.entries(IMG_PROVIDERS).map(([v, l]) => opt(v, d.provider, l)).join('')}</select><small>Each game's Concepts tab uses this unless a board picks another.</small></label>
+      <div class="field"><span class="field-label">ChatGPT account (Codex)</span><p class="hint" style="margin:0">${d.codex.found ? (d.codex.signedIn ? 'Codex CLI is installed and signed in. Images come from its built-in image tool (gpt-image-2) and count toward your ChatGPT plan\'s Codex limits, which they use 3 to 5 times faster than ordinary turns.' : 'Codex CLI is installed but not signed in: run <code>codex login</code> and choose Sign in with ChatGPT.') : 'Codex CLI isn\'t installed. Install it from OpenAI, then run <code>codex login</code> with your ChatGPT account.'}</p></div>
+    </div>
+    <div class="two">
+      <label class="field"><span>OpenAI API key</span><input name="openaiKey" type="password" autocomplete="off" placeholder="${d.hasKey ? 'Saved (type a new one to replace it)' : 'sk-…'}"><small>${d.hasKey ? 'A key is saved on this PC. ' : ''}Billed per image on your OpenAI Platform account. Kept on this PC, never shown again.${d.hasKey ? ' <a href="#" data-act="imagegen-clear-key">Remove it</a>' : ''}</small></label>
+      <div class="two">
+        <label class="field"><span>API model</span><input name="openaiModel" value="${esc(d.openaiModel)}"></label>
+        <label class="field"><span>Quality</span><select name="quality">${['low', 'medium', 'high', 'auto'].map((q) => opt(q, d.quality, q)).join('')}</select><small>Low is cheap and quick for exploring.</small></label>
+      </div>
+    </div>
+    <div class="two">
+      <label class="field"><span>ComfyUI address</span><input name="comfyUrl" value="${esc(d.comfyUrl)}"></label>
+      <label class="field"><span>ComfyUI workflow</span><textarea name="workflow" rows="3" placeholder="${d.workflow ? 'A workflow is saved. Paste a new one to replace it.' : 'Paste a workflow exported with Workflow → Export (API), with {{prompt}} where the prompt goes'}"></textarea><small>${d.workflow ? `Saved, with ${d.workflow.placeholders.map((p) => `{{${p}}}`).join(' ')}. ` : ''}Placeholders: {{prompt}} (required), {{negative}}, "{{seed}}", "{{width}}", "{{height}}", and {{image}} in a LoadImage node to iterate on a picked image.</small></label>
+    </div>
+    <button class="primary small" type="submit">Save</button>
+  </form>`;
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+  $('#imagegen-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = formData(e.target);
+    const body = { provider: f.provider, openaiModel: f.openaiModel, quality: f.quality, comfyUrl: f.comfyUrl };
+    if (f.openaiKey) body.openaiKey = f.openaiKey;
+    if (f.workflow.trim()) body.workflow = f.workflow;
+    try { IMGEN.data = await api('PATCH', '/api/imagegen', body); el._html = ''; renderImagegenSettings(); toast('Saved'); } catch (err) { fail(err); }
+  };
+}
+
+const conceptUrl = (g, b, r, img) => fileUrl('concepts', g.id, b.id, `r${r.n}`, img.file);
+function renderConcepts() {
+  const el = $('#concepts');
+  const g = game();
+  if (!el || !g) return;
+  if (el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+  const provider = S.st.settings.imagegen?.provider || 'codex';
+  const board = (b) => {
+    const making = b.rounds.at(-1)?.status === 'making';
+    const rounds = b.rounds.slice().reverse().filter((r) => r.images.length || r.status !== 'done' || !r.pruned).slice(0, 4);
+    return `<div class="card concept-board">
+      <div class="row"><b class="grow">${esc(b.title)}</b><span class="pill">${esc(IMG_KINDS[b.kind])}</span><span class="hint" style="margin:0">${esc(IMG_PROVIDERS[b.provider || provider])}</span>
+        <button class="ghost small" data-act="concept-round" data-id="${b.id}" ${making ? 'disabled' : ''}>${making ? 'Making…' : 'Another round'}</button>
+        <button class="ghost small" data-act="concept-close" data-id="${b.id}" ${making ? 'disabled' : ''} title="Delete this board's scratch images. Kept images stay as targets and sources.">Done</button></div>
+      <div class="hint" style="margin:4px 0 8px">${esc(b.brief)}${b.useLook ? ' · follows the look bible' : ''} · ${b.n} per round${b.kept.length ? ` · kept ${b.kept.length}` : ''}</div>
+      ${rounds.map((r) => `<div class="concept-round">
+        <div class="hint" style="margin:0 0 6px"><b>Round ${r.n}</b>${r.from ? ' · from a picked image' : ''}${r.note ? ` · ${esc(r.note)}` : ''} · ${ago(r.at)}${r.status === 'making' ? ' · making…' : ''}${r.status === 'error' ? ` · <span style="color:var(--red)">${esc(r.error)}</span>` : ''}${r.pruned ? ' · older images cleared' : ''}</div>
+        ${r.images.length ? `<div class="concept-grid">${r.images.map((img) => `<div class="concept-img${img.kept ? ' kept' : ''}">
+          <img src="${conceptUrl(g, b, r, img)}" loading="lazy" alt="" data-act="concept-view" data-src="${conceptUrl(g, b, r, img)}">
+          <div class="row" style="gap:4px;margin-top:6px;flex-wrap:wrap">${img.kept ? '<span class="pill success">kept</span>' : ''}
+            <button class="ghost small" data-act="concept-iterate" data-id="${b.id}" data-img="${img.id}" ${making ? 'disabled' : ''}>Iterate</button>
+            <button class="primary small" data-act="concept-keep" data-id="${b.id}" data-img="${img.id}">Keep…</button></div></div>`).join('')}</div>` : ''}
+      </div>`).join('')}
+    </div>`;
+  };
+  const list = g.concepts || [];
+  const html = `${advOn(g, 'concepts') ? '' : '<div class="card suggestion"><b>Concepts are off for this game.</b> <span class="hint" style="display:inline">Turn them on in Settings → Advanced pipeline.</span></div>'}
+    <section><div class="section-head"><h3>Concepts</h3><span class="hint">Make concept art, references, textures and sprites with an image model. Iterate on the one you like with a note, then keep the final as a quality target or as a file for the game. Nothing else is kept.</span></div>
+      <form class="card" id="concept-new">
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <label class="field" style="margin:0"><span>Kind</span><select name="kind">${Object.entries(IMG_KINDS).map(([v, l]) => opt(v, 'concept', l)).join('')}</select></label>
+          <label class="field" style="margin:0"><span>Per round</span><select name="n">${[1, 2, 3, 4].map((n) => opt(String(n), '3', String(n))).join('')}</select></label>
+          <label class="field" style="margin:0"><span>Size</span><select name="size">${[['auto', 'Auto'], ['1024x1024', 'Square'], ['1536x1024', 'Wide'], ['1024x1536', 'Tall']].map(([v, l]) => opt(v, 'auto', l)).join('')}</select></label>
+          <label class="field" style="margin:0"><span>With</span><select name="provider">${opt('', '', `Studio default (${IMG_PROVIDERS[provider]})`)}${Object.entries(IMG_PROVIDERS).map(([v, l]) => opt(v, '', l)).join('')}</select></label>
+          <label class="check" style="margin:0 0 6px"><input type="checkbox" name="useLook" checked><span>Follow the look bible</span></label>
+        </div>
+        <label class="field" style="margin-top:8px"><span>What you want to see</span><textarea name="brief" rows="3" placeholder="e.g. The Hollow Man stepping out of the treeline at dusk, seen from the hunter's blind; long arms, no face, backlit by a sodium lamp"></textarea></label>
+        <button class="primary small" type="submit">Make the first round</button> <a href="#" data-act="studio-imagegen" class="hint" style="display:inline">Image studio settings</a>
+      </form>
+      ${list.map(board).join('') || ''}
+    </section>`;
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+  $('#concept-new').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = formData(e.target);
+    if (!f.brief.trim()) return toast('Say what you want to see.', true);
+    try { await api('POST', `/api/games/${g.id}/concepts`, { ...f, n: Number(f.n), provider: f.provider || null }); e.target.reset(); toast('Making the first round…'); } catch (err) { fail(err); }
+  };
+}
+
+function conceptRoundModal(boardId, imageId) {
+  const g = game();
+  const b = (g.concepts || []).find((x) => x.id === boardId);
+  const img = imageId ? b.rounds.flatMap((r) => r.images.map((i) => ({ r, i }))).find((x) => x.i.id === imageId) : null;
+  modal({
+    title: img ? 'Iterate on this image' : 'Another round',
+    body: `${img ? `<img src="${conceptUrl(g, b, img.r, img.i)}" style="max-width:100%;max-height:240px;border-radius:8px;display:block;margin-bottom:10px">` : ''}
+      <label class="field"><span>${img ? 'What to change' : 'Anything to change (optional)'}</span><textarea name="note" rows="4" placeholder="${img ? 'e.g. keep the pose; longer arms; colder light from the left; less detail on the face' : 'e.g. more menace, lower camera'}"></textarea><small>${img ? 'The next round starts from this image and keeps everything your note doesn\'t change.' : 'A fresh round from the brief.'}</small></label>`,
+    actions: [{ label: 'Cancel' }, { label: 'Make the round', kind: 'primary', onClick: async (root) => { await api('POST', `/api/games/${g.id}/concepts/${boardId}/round`, { ...formData(root), from: imageId || null }); toast('Making the round…'); } }],
+  });
+}
+
+function conceptKeepModal(boardId, imageId) {
+  const g = game();
+  const b = (g.concepts || []).find((x) => x.id === boardId);
+  const img = b.rounds.flatMap((r) => r.images.map((i) => ({ r, i }))).find((x) => x.i.id === imageId);
+  const direct = ['sprite', 'texture'].includes(b.kind);
+  modal({
+    title: 'Keep this image',
+    wide: true,
+    body: `<img src="${conceptUrl(g, b, img.r, img.i)}" style="max-width:100%;max-height:260px;border-radius:8px;display:block;margin-bottom:10px">
+      <div class="field"><span class="field-label">Keep it as</span>
+        <label class="check"><input type="radio" name="as" value="target" ${direct ? '' : 'checked'}><span><b>A quality target</b>: a reference agents match (on the Art tab)</span></label>
+        <label class="check"><input type="radio" name="as" value="source" ${direct ? 'checked' : ''}><span><b>A file for the game</b>: the ${esc(b.kind === 'texture' ? 'texture' : b.kind === 'sprite' ? 'sprite' : 'image')} goes in as it is (on the Sources tab)</span></label></div>
+      <label class="field"><span>Title</span><input name="title" value="${esc(b.title)}"></label>
+      <label class="field"><span>Intention / what it's for</span><textarea name="intent" rows="3">${esc(b.brief)}</textarea></label>
+      <label class="field"><span>What I like about it</span><textarea name="likes" rows="2" placeholder="Specifically what made you pick this one"></textarea></label>
+      <label class="field"><span>Where it goes (for files)</span><input name="where" placeholder="e.g. the hunter HUD, the tunnel floor"></label>
+      <p class="hint">Recorded as made with an AI image model and directed by you; agents note that in CREDITS.md when they use it.</p>`,
+    actions: [{ label: 'Cancel' }, { label: 'Keep it', kind: 'primary', onClick: async (root) => {
+      const f = formData(root);
+      const as = $('[name=as]:checked', root)?.value || 'target';
+      await api('POST', `/api/games/${g.id}/concepts/${boardId}/keep/${imageId}`, { as, title: f.title, intent: f.intent, likes: f.likes, about: f.intent, where: f.where });
+      toast(as === 'source' ? 'Kept on the Sources tab' : 'Kept as a quality target on the Art tab');
+    } }],
+  });
 }
 
 // --- Disk space (src/storage.mjs): measured on demand, since walking big repo copies takes a moment.
@@ -3203,7 +3362,7 @@ function freeSpaceModal(id) {
     title: `Free up space: ${g.name}`,
     body: `<label class="check"><input type="checkbox" name="clone" ${p.clone.keep || p.clone.gone ? 'disabled' : 'checked'}><span>Repo copy · ${GB(p.clone.bytes)}<br><span class="hint" style="margin:0">${p.clone.keep ? `Kept: ${esc(p.clone.keep)}` : p.clone.gone ? 'Already freed.' : `Ballast's own copy of ${esc(p.clone.github || 'the GitHub repo')}. Downloaded again when you restore the game; nothing on GitHub changes.`}</span></span></label>
       <label class="check"><input type="checkbox" name="builds" ${p.builds.bytes ? 'checked' : 'disabled'}><span>Build outputs · ${GB(p.builds.bytes)}<br><span class="hint" style="margin:0">The playable builds. Their logs and the build history stay; you can build again after restoring.</span></span></label>
-      <label class="check"><input type="checkbox" name="media" ${p.media.bytes ? '' : 'disabled'}><span>Captures, attachments and quality targets · ${GB(p.media.bytes)}<br><span class="hint" style="margin:0">Screenshots and clips from agents, files you attached, reference images. Some are the only copy, so this one is off unless you tick it. This can't be undone.</span></span></label>`,
+      <label class="check"><input type="checkbox" name="media" ${p.media.bytes ? '' : 'disabled'}><span>Captures, attachments, quality targets and source files · ${GB(p.media.bytes)}<br><span class="hint" style="margin:0">Screenshots and clips from agents, files you attached, reference images, your source files. Some are the only copy, so this one is off unless you tick it. This can't be undone.</span></span></label>`,
     actions: [{ label: 'Cancel' }, { label: 'Free up space', kind: 'danger', onClick: async (root) => {
       const v = formData(root);
       const r = await api('POST', `/api/games/${id}/free-space`, { clone: !!v.clone, builds: !!v.builds, media: !!v.media });
@@ -3215,6 +3374,7 @@ function freeSpaceModal(id) {
 
 function renderStudio() {
   if (!$('#st-accounts')) return;
+  renderImagegenSettings();
   $('#st-accounts').innerHTML = S.st.accounts.map(accountCard).join('');
   $('#st-usage').innerHTML = usagePanel();
   $('#st-tokens').innerHTML = tokensTable();
@@ -4408,7 +4568,11 @@ function renderDept(d) {
             <div class="row" style="margin-top:8px"><b class="grow">${esc(x.title)}</b><button class="icon-btn" data-act="target-edit" data-id="${x.id}" title="Edit">✎</button><button class="icon-btn" data-act="target-delete" data-id="${x.id}" title="Remove">✕</button></div>
             ${x.category || x.assets?.length ? `<div class="hint" style="margin:0">${x.category ? `<span class="pill">${esc(x.category)}</span> ` : ''}${(x.assets || []).slice(0, 3).map((a) => esc(a.name)).join(', ')}${(x.assets || []).length > 3 ? ` +${x.assets.length - 3}` : ''}</div>` : ''}
             ${x.tags.length ? `<div class="hint" style="margin:0">${x.tags.map(esc).join(' · ')}</div>` : ''}
-            ${x.notes ? `<div class="hint" style="margin:4px 0 0">Match: ${esc(x.notes)}</div>` : ''}</div>`).join('')}</div>`
+            ${x.intent ? `<div class="hint target-words" style="margin:4px 0 0" title="${esc(x.intent)}"><b>For:</b> ${esc(x.intent)}</div>` : ''}
+            ${x.likes ? `<div class="hint target-words" style="margin:4px 0 0" title="${esc(x.likes)}"><b>Liked:</b> ${esc(x.likes)}</div>` : ''}
+            ${x.notes ? `<div class="hint" style="margin:4px 0 0">Match: ${esc(x.notes)}</div>` : ''}
+            ${x.lessons?.length || x.progress?.length ? `<div class="hint" style="margin:4px 0 0"><a href="#" data-act="target-edit" data-id="${x.id}">${x.lessons?.length ? `${x.lessons.length} lesson${x.lessons.length > 1 ? 's' : ''} learned` : ''}${x.lessons?.length && x.progress?.length ? ' · ' : ''}${x.progress?.length ? `last ${x.progress[0].score ?? '?'}/10` : ''}</a></div>` : ''}
+            ${!x.intent && !x.likes ? `<div class="hint" style="margin:4px 0 0"><a href="#" data-act="target-edit" data-id="${x.id}">Say what it's for and what you like</a></div>` : ''}</div>`).join('')}</div>`
           : `<div class="drop-hint">Drop images here, or use <b>Add targets</b>: concept art, a screenshot from a game you admire, a lighting look, a texture with the right amount of wear.</div>`}
       </section>`;
     })()}
@@ -4603,7 +4767,7 @@ function addTargetsModal(d, files) {
         <label class="field" style="margin:8px 0 0"><span>Title</span><input name="title${i}" value="${esc(f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '))}"></label></div>`).join('')}</div>
       <div style="margin-top:12px">${assetPickerHtml()}</div>
       <label class="field" style="margin-top:12px"><span>Other subjects (optional)</span><input name="tags" placeholder="e.g. grime, weathering, night lighting"><small>Comma-separated words. Tasks mentioning these, or the tagged assets, get the targets.</small></label>
-      <label class="field"><span>What to match</span><textarea name="notes" rows="3" placeholder="e.g. this level of grime and rust, warm lantern light, chunky readable silhouettes"></textarea></label>
+      ${targetWordsFields({})}
       ${g.runner === 'cloud' ? '<p class="hint">This is a cloud game, so Ballast also pushes the targets to a <code>ballast/targets</code> branch of its GitHub repo (never main) so the cloud agents can see them.</p>' : ''}`,
     onMount: (root) => { pickerValue = mountAssetPicker(root); },
     actions: [{ label: 'Cancel' }, {
@@ -4617,13 +4781,20 @@ function addTargetsModal(d, files) {
             r.onerror = reject;
             r.readAsDataURL(file);
           });
-          await api('POST', `/api/games/${g.id}/targets`, { discipline: d, title: f[`title${i}`], tags: f.tags, notes: f.notes, category: f.category, assets: f.assets, name: file.name, data });
+          await api('POST', `/api/games/${g.id}/targets`, { discipline: d, title: f[`title${i}`], tags: f.tags, notes: f.notes, intent: f.intent, likes: f.likes, category: f.category, assets: f.assets, name: file.name, data });
         }
         previews.forEach((u) => u && URL.revokeObjectURL(u));
         toast(`Added ${files.length} target${files.length > 1 ? 's' : ''}`);
       },
     }],
   });
+}
+
+// The director's words on a target: what it's for, what they like, what to match.
+function targetWordsFields(x) {
+  return `<label class="field"><span>Intention</span><textarea name="intent" rows="4" placeholder="What this target is for: where it applies in the game, the feeling it should give, the job it does. As long as you like.">${esc(x.intent || '')}</textarea></label>
+      <label class="field"><span>What I like about it</span><textarea name="likes" rows="3" placeholder="Specifically what you like: the rim light, the chunky shapes, how the rust sits in the creases. &quot;I just like it&quot; is fine too.">${esc(x.likes || '')}</textarea></label>
+      <label class="field"><span>What to match</span><textarea name="notes" rows="2" placeholder="e.g. this level of grime and rust, warm lantern light, chunky readable silhouettes">${esc(x.notes || '')}</textarea><small>Agents and the look critic get all three with every ticket that uses this target.</small></label>`;
 }
 
 function editTargetModal(id) {
@@ -4636,9 +4807,271 @@ function editTargetModal(id) {
       <label class="field" style="margin-top:10px"><span>Title</span><input name="title" value="${esc(x.title)}"></label>
       ${assetPickerHtml()}
       <label class="field" style="margin-top:12px"><span>Other subjects</span><input name="tags" value="${esc(x.tags.join(', '))}"></label>
-      <label class="field"><span>What to match</span><textarea name="notes" rows="3">${esc(x.notes)}</textarea></label>`,
+      ${targetWordsFields(x)}
+      <label class="field"><span>Learned so far</span><textarea name="lessons" rows="${Math.min(8, Math.max(3, (x.lessons || []).length + 1))}" placeholder="One rule per line. The look critic adds what each round teaches about reaching this target; edit or delete freely.">${esc((x.lessons || []).map((l) => l.text).join('\n'))}</textarea><small>Every ticket and critique that uses this target gets these rules.</small></label>
+      ${(x.progress || []).length ? `<div class="field"><span class="field-label">The critic's last readings</span>${x.progress.slice(0, 4).map((p) => `<div class="hint" style="margin:0 0 6px"><b>${esc(p.subject || 'Round')}${p.round ? ` r${p.round}` : ''}</b>${p.score != null ? ` · ${p.score}/10` : ''} · ${ago(p.at)}${p.matches ? `<br>Matches: ${esc(p.matches)}` : ''}${p.missing ? `<br>Missing: ${esc(p.missing)}` : ''}</div>`).join('')}</div>` : ''}`,
     onMount: (root) => { pickerValue = mountAssetPicker(root, { category: x.category || '', assets: x.assets || [] }); },
     actions: [{ label: 'Cancel' }, { label: 'Save', kind: 'primary', onClick: (root) => api('PATCH', `/api/targets/${id}`, { ...formData(root), ...pickerValue() }) }],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Advanced pipeline: Sources (files people made) and Moments (the moments catalog)
+
+const SRC_KINDS = { texture: 'Texture', drawing: 'Drawing or concept', model: '3D model', audio: 'Sound', music: 'Music', image: 'Image', video: 'Video', script: 'Script or text', other: 'Other file' };
+const SRC_USES = { use: 'Use it as it is', build: 'Build from it', reference: 'Reference only' };
+const SRC_ORDER = ['music', 'audio', 'model', 'drawing', 'texture', 'image', 'video', 'script', 'other'];
+function srcKindOf(name) {
+  const n = String(name || '').toLowerCase();
+  if (/\.(fbx|obj|gltf|glb|blend|dae|3ds|stl|usd[az]?|bbmodel|vox)$/.test(n)) return 'model';
+  if (/\.(mp3|ogg|wav|flac|aiff?|m4a)$/.test(n)) return /music|theme|song|track|loop|score|bgm/.test(n) ? 'music' : 'audio';
+  if (/\.(mp4|webm|mov|mkv)$/.test(n)) return 'video';
+  if (/\.(txt|md|fountain|pdf|docx?|rtf)$/.test(n)) return 'script';
+  if (/\.(psd|kra|xcf|tga|exr|dds|tiff?)$/.test(n) || /(albedo|diffuse|basecolor|base_color|normal|rough|metal|_ao|height|tile)/.test(n)) return 'texture';
+  if (/\.(png|jpe?g|webp|gif|bmp|svg)$/.test(n)) return /(sketch|drawing|concept|draw|lineart|turnaround)/.test(n) ? 'drawing' : 'image';
+  return 'other';
+}
+const srcUse = (kind) => (['texture', 'audio', 'music'].includes(kind) ? 'use' : 'build');
+const sourceUrl = (s) => fileUrl('sources', s.gameId, s.id, s.file);
+const sourcesOf = (gid) => (S.st.sources || []).filter((s) => s.gameId === gid);
+function sourcePreview(s) {
+  if (/\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(s.file)) return `<img class="src-prev" src="${sourceUrl(s)}" loading="lazy" alt="">`;
+  if (['audio', 'music'].includes(s.kind) || /\.(mp3|ogg|wav|m4a)$/i.test(s.file)) return `<div class="src-prev src-icon">♪</div><audio src="${sourceUrl(s)}" controls preload="none" style="width:100%;margin-top:6px"></audio>`;
+  if (/\.(mp4|webm|mov)$/i.test(s.file)) return `<video class="src-prev" src="${sourceUrl(s)}" controls preload="metadata"></video>`;
+  return `<div class="src-prev src-icon">${s.kind === 'model' ? '⬢' : s.kind === 'script' ? '¶' : '▤'}<span>${esc((s.file.match(/\.([^.]+)$/)?.[1] || '').toUpperCase())}</span></div>`;
+}
+const taskChips = (ids) => (ids || []).map((id) => S.st.tasks.find((t) => t.id === id)).filter(Boolean).map((t) => `<button class="dn-task ${t.status}" data-act="task-edit" data-id="${t.id}"><span class="num">#${t.num}</span> ${esc(t.status)}</button>`).join('');
+
+function renderSources() {
+  const el = $('#sources');
+  const g = game();
+  if (!el || !g) return;
+  if (el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  const list = sourcesOf(g.id).sort((a, b) => SRC_ORDER.indexOf(a.kind) - SRC_ORDER.indexOf(b.kind) || b.createdAt - a.createdAt);
+  const sh = g.sourcesShared;
+  const html = `${advOn(g, 'sources') ? '' : '<div class="card suggestion"><b>Sources are off for this game.</b> <span class="hint" style="display:inline">Turn them on in Settings → Advanced pipeline; until then agents don\'t get these files.</span></div>'}
+    <section data-source-drop="1"><div class="section-head"><h3>Sources</h3><span class="hint">Files people made for this game: textures, drawings, FBX and other models, sounds, music, scripts. Agents use each one the way you say, and credit its maker.</span><button class="primary small" data-act="sources-add">+ Add files</button></div>
+      ${g.runner === 'cloud' ? `<p class="hint" style="margin:0 0 8px">Cloud agents read these from the <code>ballast/sources</code> branch on GitHub (never main). ${sh ? (sh.error ? `<span style="color:var(--red)">Last share failed: ${esc(sh.error)}</span> <a href="#" data-act="sources-share">Try again</a>` : `Shared ${ago(sh.at)} (${sh.count}${sh.skipped ? `; ${sh.skipped} over 100 MB stay on this PC` : ''}).`) : 'Shared when you add the first one.'}</p>` : ''}
+      ${list.length ? `<div class="targets-grid">${list.map((s) => `<div class="card target-card src-card">${sourcePreview(s)}
+          <div class="row" style="margin-top:8px"><b class="grow">${esc(s.title)}</b><button class="icon-btn" data-act="source-edit" data-id="${s.id}" title="Edit">✎</button><button class="icon-btn" data-act="source-delete" data-id="${s.id}" title="Remove">✕</button></div>
+          <div class="hint" style="margin:0"><span class="pill">${esc(SRC_KINDS[s.kind] || s.kind)}</span> <span class="pill">${esc(SRC_USES[s.use] || s.use)}</span>${s.loop ? ' <span class="pill">loops</span>' : ''} ${fmtSize(s.size)}</div>
+          ${s.about ? `<div class="hint target-words" style="margin:4px 0 0" title="${esc(s.about)}">${esc(s.about)}</div>` : ''}
+          ${s.where ? `<div class="hint" style="margin:4px 0 0"><b>For:</b> ${esc(s.where)}</div>` : ''}
+          ${s.scale ? `<div class="hint" style="margin:4px 0 0"><b>Scale:</b> ${esc(s.scale)}</div>` : ''}
+          <div class="hint" style="margin:4px 0 0">Made by ${esc(s.madeBy || 'you')}</div>
+          ${(s.taskIds || []).length ? `<div class="dn-tasks">${taskChips(s.taskIds)}</div>` : ''}
+          <div class="row" style="margin-top:8px;gap:6px"><button class="ghost small" data-act="source-ticket" data-id="${s.id}">Make a ticket</button><a class="btn small ghost" href="${sourceUrl(s)}?download" download>Download</a></div></div>`).join('')}</div>`
+        : '<div class="drop-hint">Drop files here, or use <b>Add files</b>: a texture you painted, a sketch of a character, an FBX from your modelling app, a sound you recorded, the music for the boss fight.</div>'}
+    </section>`;
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+}
+
+function sourceFields(s, { pairs = [] } = {}) {
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+  return `<label class="field"><span>What it is and what it's for</span><textarea name="about" rows="3" placeholder="e.g. Hand-painted bark for the old oak; keep the brush strokes visible">${esc(s.about || '')}</textarea></label>
+    <div class="two">
+      <label class="field"><span>Where it goes</span><input name="where" value="${esc(s.where || '')}" placeholder="e.g. the mine entrance, the boss fight, the player character"></label>
+      <label class="field"><span>Real-world scale</span><input name="scale" value="${esc(s.scale || '')}" placeholder="e.g. 1.8 m tall, 2 m wide tiles"><small>For models and drawings, so agents build at the right size.</small></label>
+    </div>
+    <div class="two">
+      <label class="field"><span>Made by</span><input name="madeBy" value="${esc(s.madeBy ?? S.st.settings.directorName ?? '')}"><small>Recorded with the file and credited in the game: the human hand in the work.</small></label>
+      ${pairs.length ? `<label class="field"><span>Goes with</span><select name="pairWith">${opt('', s.pairWith || '', 'Nothing')}${pairs.map((p) => opt(p.id, s.pairWith || '', `${p.title} (${SRC_KINDS[p.kind]})`)).join('')}</select><small>e.g. the drawing a model was made from: tickets make a scale sheet of the two side by side.</small></label>` : '<span></span>'}
+    </div>
+    <label class="field"><span>Tags</span><input name="tags" value="${esc(s.tags || '')}" placeholder="other words tickets might use, e.g. oak, forest, tree"></label>
+    <label class="check"><input type="checkbox" name="loop" ${s.loop ? 'checked' : ''}><span>Must loop seamlessly <span class="hint" style="display:inline">(music, ambience, looping sounds)</span></span></label>`;
+}
+
+function addSourcesModal(files) {
+  files = [...files];
+  if (!files.length) return;
+  const g = game();
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+  modal({
+    title: `Add ${files.length} source file${files.length > 1 ? 's' : ''}`,
+    wide: true,
+    body: `${files.map((f, i) => { const k = srcKindOf(f.name); return `<div class="card" style="margin-bottom:8px"><div class="row" style="gap:8px;flex-wrap:wrap">
+        <label class="field grow" style="margin:0"><span>${esc(f.name)} · ${fmtSize(f.size)}</span><input name="title${i}" value="${esc(f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '))}"></label>
+        <label class="field" style="margin:0"><span>Kind</span><select name="kind${i}">${Object.entries(SRC_KINDS).map(([v, l]) => opt(v, k, l)).join('')}</select></label>
+        <label class="field" style="margin:0"><span>How agents use it</span><select name="use${i}">${Object.entries(SRC_USES).map(([v, l]) => opt(v, srcUse(k), l)).join('')}</select></label>
+      </div></div>`; }).join('')}
+      <p class="hint">The fields below apply to every file here; edit each one afterwards if they differ.</p>
+      ${sourceFields({ loop: files.some((f) => srcKindOf(f.name) === 'music') })}
+      ${g.runner === 'cloud' ? '<p class="hint">This is a cloud game, so Ballast also pushes the files to a <code>ballast/sources</code> branch of its GitHub repo (never main). Files over 100 MB stay on this PC.</p>' : ''}`,
+    actions: [{ label: 'Cancel' }, {
+      label: `Add ${files.length > 1 ? `${files.length} files` : 'file'}`, kind: 'primary', onClick: async (root) => {
+        const f = formData(root);
+        for (const [i, file] of files.entries()) {
+          let last = -1;
+          const upload = await sendFile(`/api/games/${g.id}/upload`, file, (pct) => { if (pct >= last + 20) { last = pct; toast(`Uploading ${file.name}: ${pct}%`); } }).done;
+          await api('POST', `/api/games/${g.id}/sources`, { upload: { path: upload.path, name: file.name }, title: f[`title${i}`], kind: f[`kind${i}`], use: f[`use${i}`], about: f.about, where: f.where, scale: f.scale, madeBy: f.madeBy, tags: f.tags, loop: f.loop });
+        }
+        toast(`Added ${files.length} source file${files.length > 1 ? 's' : ''}`);
+      },
+    }],
+  });
+}
+
+function editSourceModal(id) {
+  const s = (S.st.sources || []).find((x) => x.id === id);
+  if (!s) return;
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+  modal({
+    title: 'Source file',
+    wide: true,
+    body: `<div style="max-width:320px">${sourcePreview(s)}</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+        <label class="field grow" style="margin:0"><span>Title</span><input name="title" value="${esc(s.title)}"></label>
+        <label class="field" style="margin:0"><span>Kind</span><select name="kind">${Object.entries(SRC_KINDS).map(([v, l]) => opt(v, s.kind, l)).join('')}</select></label>
+        <label class="field" style="margin:0"><span>How agents use it</span><select name="use">${Object.entries(SRC_USES).map(([v, l]) => opt(v, s.use, l)).join('')}</select></label>
+      </div>
+      <div style="margin-top:10px">${sourceFields(s, { pairs: sourcesOf(s.gameId).filter((x) => x.id !== s.id) })}</div>`,
+    actions: [{ label: 'Cancel' }, { label: 'Save', kind: 'primary', onClick: (root) => api('PATCH', `/api/sources/${id}`, formData(root)) }],
+  });
+}
+
+function sourceTicketModal(id) {
+  const s = (S.st.sources || []).find((x) => x.id === id);
+  if (!s) return;
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+  const visual = ['model', 'drawing', 'image', 'texture'].includes(s.kind);
+  const others = sourcesOf(s.gameId).filter((x) => x.id !== s.id && ['model', 'drawing', 'image'].includes(x.kind));
+  modal({
+    title: `Ticket for "${s.title}"`,
+    body: `<p class="hint" style="margin-top:0">${esc(SRC_USES[s.use])}: ${s.use === 'use' ? 'the agent puts this file in the game as it is.' : s.use === 'build' ? 'the agent builds from it, keeping its design.' : 'the agent matches its qualities without shipping it.'}${s.kind === 'music' || s.loop ? ' It also makes it loop seamlessly and gives the loop points.' : ''}${['model', 'drawing'].includes(s.kind) ? ' It also renders a scale sheet: front and side next to the drawing (or a human silhouette), on a 1 m grid.' : ''} Every ticket credits the file's maker in CREDITS.md.</p>
+      ${visual && others.length ? `<label class="field"><span>Scale sheet against</span><select name="scaleWith">${opt('', s.pairWith || '', s.pairWith ? 'Its pair' : 'Nothing')}${others.map((p) => opt(p.id, s.pairWith || '', `${p.title} (${SRC_KINDS[p.kind]})`)).join('')}</select></label>` : ''}
+      <label class="field"><span>Anything else (optional)</span><textarea name="note" rows="3" placeholder="e.g. it replaces the placeholder crate; keep it low-poly"></textarea></label>`,
+    actions: [{ label: 'Cancel' }, { label: 'Put it on the board', kind: 'primary', onClick: async (root) => { const t = await api('POST', `/api/games/${s.gameId}/sources/${id}/ticket`, formData(root)); toast(`On the board as #${t.num}`); } }],
+  });
+}
+
+// Dropping files on the Sources tab adds them.
+document.addEventListener('dragover', (e) => { const z = e.target.closest?.('[data-source-drop]'); if (z) { e.preventDefault(); z.classList.add('drag'); } });
+document.addEventListener('dragleave', (e) => e.target.closest?.('[data-source-drop]')?.classList.remove('drag'));
+document.addEventListener('drop', (e) => {
+  const zone = e.target.closest?.('[data-source-drop]');
+  if (!zone) return;
+  e.preventDefault();
+  zone.classList.remove('drag');
+  addSourcesModal(e.dataTransfer.files);
+});
+
+const MOMENT_KINDS = { story: 'Story beat', player: 'Player moment', setpiece: 'Set piece', dialogue: 'Dialogue or script', easteregg: 'Easter egg', tension: 'Tension', challenge: 'Challenge', mastery: 'Mastery test', breather: 'Breather', other: 'Other' };
+const MECH_KINDS = new Set(['tension', 'challenge', 'mastery', 'breather']);
+const SKILLS = { reaction: 'Reaction', precision: 'Precision and aim', timing: 'Timing and rhythm', perception: 'Perception', spatial: 'Spatial and navigation', planning: 'Planning and strategy', management: 'Resource management', memory: 'Memory and patterns', deduction: 'Deduction', composure: 'Composure under pressure', social: 'Reading people' };
+const PHASES = { none: 'Not part of a skill arc', introduce: 'Introduce (safe to learn)', practise: 'Practise', twist: 'Twist', master: 'Test of mastery' };
+const intensityDots = (n) => (n ? `<span class="intensity" title="Intensity ${n}/5">${'●'.repeat(n)}${'○'.repeat(5 - n)}</span>` : '');
+const MOMENT_STATUS = { idea: 'Idea', ready: 'Ready to build', building: 'Being built', built: 'Built', cut: 'Cut' };
+
+function momentCard(m) {
+  const pill = m.status === 'built' ? 'success' : m.status === 'building' ? 'running' : m.status === 'idea' ? 'limited' : '';
+  const buttons = m.status === 'idea'
+    ? `<button class="primary small" data-act="moment-keep" data-id="${m.id}">Keep</button><button class="ghost small" data-act="moment-edit" data-id="${m.id}">Edit</button><button class="ghost small" data-act="moment-delete" data-id="${m.id}">Drop</button>`
+    : m.status === 'cut'
+      ? `<button class="ghost small" data-act="moment-status" data-id="${m.id}" data-status="ready">Bring back</button><button class="ghost small" data-act="moment-delete" data-id="${m.id}">Delete</button>`
+      : `${m.status !== 'building' ? `<button class="${m.status === 'built' ? 'ghost' : 'primary'} small" data-act="moment-build" data-id="${m.id}">${m.status === 'built' ? 'Build again' : 'Build it'}</button>` : ''}<button class="ghost small" data-act="moment-edit" data-id="${m.id}">Edit</button><button class="ghost small" data-act="moment-status" data-id="${m.id}" data-status="cut">Cut</button>`;
+  return `<div class="card moment-card ${m.status}">
+    <div class="row"><span class="num">M${m.num}</span><b class="grow">${esc(m.title)}</b><span class="pill">${esc(MOMENT_KINDS[m.kind] || m.kind)}</span><span class="pill ${pill}">${esc(MOMENT_STATUS[m.status])}</span></div>
+    ${m.where ? `<div class="hint" style="margin:4px 0 0"><b>Where:</b> ${esc(m.where)}</div>` : ''}
+    ${m.trigger ? `<div class="hint" style="margin:2px 0 0"><b>Trigger:</b> ${esc(m.trigger)}</div>` : ''}
+    ${m.feel ? `<div class="hint" style="margin:2px 0 0"><b>Feel:</b> ${esc(m.feel)}</div>` : ''}
+    ${m.skills?.length || m.intensity || (m.phase && m.phase !== 'none') ? `<div class="hint" style="margin:4px 0 0">${intensityDots(m.intensity)} ${(m.skills || []).map((k) => `<span class="pill">${esc(SKILLS[k] || k)}</span>`).join(' ')}${m.phase && m.phase !== 'none' ? ` <span class="pill">${esc(PHASES[m.phase])}</span>` : ''}</div>` : ''}
+    ${m.mechanics ? `<div class="hint" style="margin:2px 0 0"><b>Mechanics:</b> ${esc(m.mechanics)}</div>` : ''}
+    ${m.params ? `<div class="hint" style="margin:2px 0 0"><b>Knobs:</b> ${esc(m.params)}</div>` : ''}
+    ${m.text ? clamp(m.text, md(m.text)) : ''}
+    ${(m.taskIds || []).length ? `<div class="dn-tasks">${taskChips(m.taskIds)}</div>` : ''}
+    <div class="row" style="margin-top:8px;gap:6px">${buttons}<span class="grow"></span><span class="hint" style="margin:0">${m.by === 'Claude' ? 'Drafted by Claude' : `By ${esc(m.by || 'you')}`}</span></div>
+  </div>`;
+}
+
+function renderMoments() {
+  const el = $('#moments');
+  const g = game();
+  if (!el || !g) return;
+  if (el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  const all = (g.moments || []).slice().sort((a, b) => a.num - b.num);
+  const ideas = all.filter((m) => m.status === 'idea');
+  const live = all.filter((m) => ['ready', 'building', 'built'].includes(m.status));
+  const cut = all.filter((m) => m.status === 'cut');
+  const drafting = g.momentsDrafting;
+  const busy = drafting && !drafting.error;
+  const html = `${advOn(g, 'moments') ? '' : '<div class="card suggestion"><b>Moments are off for this game.</b> <span class="hint" style="display:inline">Turn them on in Settings → Advanced pipeline; until then agents don\'t see the catalog.</span></div>'}
+    <section><div class="section-head"><h3>Moments</h3><span class="hint">Story beats, player moments, set pieces, scripts and Easter eggs: what players remember. Agents building a place get the moments that belong there.</span>
+      <button class="ghost small" data-act="moments-generate" ${busy ? 'disabled' : ''}>${busy ? 'Claude is drafting…' : 'Draft ideas with Claude'}</button><button class="primary small" data-act="moment-new">+ New moment</button></div>
+      ${drafting?.error ? `<p class="hint" style="color:var(--red)">Drafting failed: ${esc(drafting.error)}</p>` : ''}
+      ${ideas.length ? `<h4 style="margin:12px 0 6px">Ideas from Claude <span class="hint" style="display:inline">keep the ones you like</span></h4>${ideas.map(momentCard).join('')}` : ''}
+      ${live.length ? `<h4 style="margin:14px 0 6px">The catalog</h4>${live.map(momentCard).join('')}` : !ideas.length ? '<div class="drop-hint">No moments yet. Write one, paste or load a script, or have Claude draft ideas from the GDD.</div>' : ''}
+      ${cut.length ? `<details style="margin-top:12px"><summary class="hint" style="display:inline;cursor:pointer">Cut (${cut.length})</summary>${cut.map(momentCard).join('')}</details>` : ''}
+    </section>`;
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+}
+
+function momentModal(id) {
+  const g = game();
+  const m = (g.moments || []).find((x) => x.id === id) || { kind: 'player' };
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+  modal({
+    title: m.id ? `Moment M${m.num}` : 'New moment',
+    wide: true,
+    body: `<div class="row" style="gap:8px;flex-wrap:wrap">
+        <label class="field grow" style="margin:0"><span>Title</span><input name="title" value="${esc(m.title || '')}" placeholder="e.g. The lights go out in the mine"></label>
+        <label class="field" style="margin:0"><span>Kind</span><select name="kind">${Object.entries(MOMENT_KINDS).map(([v, l]) => opt(v, m.kind, l)).join('')}</select></label>
+      </div>
+      <div class="two" style="margin-top:10px">
+        <label class="field"><span>Where</span><input name="where" value="${esc(m.where || '')}" placeholder="the level, section or situation"></label>
+        <label class="field"><span>Trigger</span><input name="trigger" value="${esc(m.trigger || '')}" placeholder="what sets it off"></label>
+      </div>
+      <label class="field"><span>What the player should feel</span><input name="feel" value="${esc(m.feel || '')}" placeholder="e.g. dread, then relief when the lantern catches"></label>
+      <details class="rgd" ${MECH_KINDS.has(m.kind) || m.skills?.length ? 'open' : ''}><summary><b>Skills and challenge</b> <span class="hint" style="display:inline">for tension, challenge and mastery moments</span></summary>
+        <div class="field"><span class="field-label">Skills it tests</span><div class="subj-refs">${Object.entries(SKILLS).map(([k, l]) => `<label class="check"><input type="checkbox" name="skill_${k}" ${(m.skills || []).includes(k) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div></div>
+        <div class="two">
+          <label class="field"><span>Intensity</span><select name="intensity">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}"${(m.intensity || 0) === n ? ' selected' : ''}>${n ? `${n} · ${['', 'calm', 'easy', 'tense', 'hard', 'peak'][n]}` : 'Not set'}</option>`).join('')}</select></label>
+          <label class="field"><span>Stage of the skill arc</span><select name="phase">${Object.entries(PHASES).map(([v, l]) => opt(v, m.phase || 'none', l)).join('')}</select></label>
+        </div>
+        <label class="field"><span>Mechanics it uses</span><input name="mechanics" value="${esc(m.mechanics || '')}" placeholder="e.g. flashlight battery, noise ring, hiding"></label>
+        <label class="field"><span>Difficulty knobs</span><input name="params" value="${esc(m.params || '')}" placeholder="e.g. creature speed 3 m/s, battery drain 8%/s, 2 hiding spots"><small>Built as named tunables, so they can be changed without code.</small></label>
+        <label class="field"><span>When the player fails</span><input name="fail" value="${esc(m.fail || '')}" placeholder="e.g. caught: restart 5 s earlier with the battery refilled"></label>
+      </details>
+      <div class="field"><span class="field-label">What happens <button type="button" class="ghost small" id="moment-file" style="margin-left:8px">Load from a file</button></span><textarea name="text" rows="12" placeholder="Beat by beat, or the whole script: lines, stage directions, timing.">${esc(m.text || '')}</textarea><small>Paste a script or load a .txt, .md or .fountain file. Long scripts are fine.</small></div>`,
+    onMount: (root) => {
+      $('#moment-file', root).onclick = () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.txt,.md,.fountain,text/plain,text/markdown';
+        input.onchange = async () => {
+          const f = input.files[0];
+          if (!f) return;
+          if (f.size > 2e6) return toast('That file is over 2 MB. Paste the part you want instead.', true);
+          const text = await f.text();
+          const ta = $('[name=text]', root);
+          ta.value = ta.value ? `${ta.value}\n\n${text}` : text;
+          const title = $('[name=title]', root);
+          if (!title.value) title.value = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+        };
+        input.click();
+      };
+    },
+    actions: [{ label: 'Cancel' }, { label: m.id ? 'Save' : 'Add to the catalog', kind: 'primary', onClick: (root) => {
+      const f = formData(root);
+      const body = { ...Object.fromEntries(Object.entries(f).filter(([k]) => !k.startsWith('skill_'))), skills: Object.keys(SKILLS).filter((k) => f[`skill_${k}`]) };
+      return m.id ? api('PATCH', `/api/games/${g.id}/moments/${m.id}`, body) : api('POST', `/api/games/${g.id}/moments`, body);
+    } }],
+  });
+}
+
+function generateMomentsModal() {
+  const g = game();
+  const opt = (v, label) => `<option value="${esc(v)}">${esc(label)}</option>`;
+  modal({
+    title: 'Draft moment ideas with Claude',
+    body: `<p class="hint" style="margin-top:0">Claude reads the GDD, the brief, the game and what's already in the catalog, and drafts moments that fit. They arrive as ideas: keep the ones you like.</p>
+      <div class="two"><label class="field"><span>How many</span><select name="count">${[3, 6, 9, 12].map((n) => `<option${n === 6 ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label class="field"><span>Kind</span><select name="kind">${opt('', 'Any')}${Object.entries(MOMENT_KINDS).filter(([k]) => k !== 'other').map(([v, l]) => opt(v, `${l}s`)).join('')}</select></label></div>
+      <label class="field"><span>Anything in particular (optional)</span><textarea name="ask" rows="3" placeholder="e.g. quiet moments between fights in the mine; an Easter egg about the old lighthouse keeper"></textarea></label>`,
+    actions: [{ label: 'Cancel' }, { label: 'Draft ideas', kind: 'primary', onClick: async (root) => { await api('POST', `/api/games/${g.id}/moments/generate`, formData(root)); toast('Claude is drafting moments. They appear here in a minute or two.'); } }],
   });
 }
 
@@ -4720,6 +5153,16 @@ function settingsForm(g) {
       <button type="button" class="primary small" data-act="brief-accept">Use this brief</button> <button type="button" class="ghost small" data-act="brief-dismiss">Dismiss</button></div>` : ''}
     <label class="field"><span>Game brief</span><textarea name="brief" rows="7" placeholder="Pillars, target platform, art direction, scope, what fun looks like…">${esc(g.brief)}</textarea><small>Every agent reads this. Changes reach running sessions with their next message.</small></label>
     <label class="check"><input type="checkbox" name="autopilot" ${g.autopilot ? 'checked' : ''}><span><b>Autopilot</b><br><span class="hint" style="margin:0">Idle agents keep claiming open board tasks on their own (up to ${S.st.settings.autopilotDailyTurns} automatic turns a day).</span></span></label>
+
+    <h3>Advanced pipeline</h3>
+    <p class="hint">Extra tools for games where you want a human hand in the work: your own source files and a catalog of moments. Turn on only the parts you want; the rest of the game runs as before.</p>
+    <label class="check"><input type="checkbox" name="advOn" ${adv(g).on ? 'checked' : ''}><span><b>Use the advanced pipeline on this game</b></span></label>
+    <div class="adv-parts" style="margin-left:26px">
+      <label class="check"><input type="checkbox" name="advSources" ${adv(g).sources ? 'checked' : ''}><span><b>Sources</b><br><span class="hint" style="margin:0">Your textures, drawings, FBX models, sounds and music for agents to use, build from, or reference, with who made each one recorded.</span></span></label>
+      <label class="field" style="margin:4px 0 10px"><span>3D tools agents may use</span><input name="advTools" value="${esc(adv(g).tools ?? 'Blender, Blockbench')}" placeholder="e.g. Blender, Blockbench"><small>Art tickets name these and say how to drive them without a screen: Blender headless with Python scripts, Blockbench models as JSON. Leave empty for none.</small></label>
+      <label class="check"><input type="checkbox" name="advConcepts" ${adv(g).concepts ? 'checked' : ''}><span><b>Concepts</b><br><span class="hint" style="margin:0">An image studio for concept art, references, textures and sprites: iterate, then keep the one you want. Set up in Studio → Image studio.</span></span></label>
+      <label class="check"><input type="checkbox" name="advMoments" ${adv(g).moments ? 'checked' : ''}><span><b>Moments</b><br><span class="hint" style="margin:0">A catalog of story beats, player moments, scripts and Easter eggs, written by you or drafted by Claude, each one buildable into a level.</span></span></label>
+    </div>
 
     ${g.runner === 'cloud' ? `<h3>Cloud</h3>
     <p class="hint">Agents run as Claude Code cloud sessions on <a href="https://github.com/${esc(g.github)}" target="_blank" rel="noopener">github.com/${esc(g.github)}</a>, one task per session, and open pull requests into <code>${esc(g.baseBranch)}</code>. Ballast splits your notes into tasks itself and learns each outcome from the report file the agent pushes. Model and permissions for cloud sessions are set on claude.ai/code. Ballast's clone (for reports and builds): ${esc(g.repoPath)}</p>` : ''}
@@ -4865,6 +5308,7 @@ function bindSettings(g) {
         permissionMode: f.permissionMode, model: f.model, effort: f.effort, checkCommand: f.checkCommand,
         split: Object.fromEntries(SPLIT_ROWS.map(([k]) => [k, f[`split_${k}`]])), jungleMode: f.jungleMode, jungleAllow: f.jungleAllow,
         modelRoutes: [{ tags: f.routeSonnet, model: 'sonnet' }, { tags: f.routeHaiku, model: 'haiku' }],
+        advanced: { on: f.advOn, sources: f.advSources, moments: f.advMoments, concepts: f.advConcepts, tools: f.advTools },
         build: { command: f.command, checkins: f.checkins, outputPath: f.outputPath, shareDir: f.shareDir, webhookUrl: f.webhookUrl, timeoutMin: f.timeoutMin, agentReport: f.agentReport },
       });
       toast('Saved');
@@ -5999,6 +6443,31 @@ const ACTIONS = {
   },
   'target-edit': (d) => editTargetModal(d.id),
   'target-delete': (d) => confirmModal('Remove this target?', 'Agents stop getting it with their tasks.', 'Remove', () => api('DELETE', `/api/targets/${d.id}`)),
+  'sources-add': () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.onchange = () => addSourcesModal(input.files);
+    input.click();
+  },
+  'source-edit': (d) => editSourceModal(d.id),
+  'source-ticket': (d) => sourceTicketModal(d.id),
+  'source-delete': (d) => confirmModal('Remove this source file?', 'It is deleted from this PC and agents stop getting it. Copies already in the game stay.', 'Remove', () => api('DELETE', `/api/sources/${d.id}`)),
+  'sources-share': async () => { toast('Sharing source files…'); await api('POST', `/api/games/${S.gameId}/sources/share`); },
+  'moment-new': () => momentModal(null),
+  'moment-edit': (d) => momentModal(d.id),
+  'moment-keep': (d) => api('PATCH', `/api/games/${S.gameId}/moments/${d.id}`, { keep: true }),
+  'moment-status': (d) => api('PATCH', `/api/games/${S.gameId}/moments/${d.id}`, { status: d.status }),
+  'moment-delete': (d) => confirmModal('Delete this moment?', 'It leaves the catalog. Anything already built stays in the game.', 'Delete', () => api('DELETE', `/api/games/${S.gameId}/moments/${d.id}`)),
+  'moment-build': async (d) => { const t = await api('POST', `/api/games/${S.gameId}/moments/${d.id}/build`, {}); toast(`On the board as #${t.num}`); },
+  'moments-generate': () => generateMomentsModal(),
+  'concept-round': (d) => conceptRoundModal(d.id, null),
+  'concept-iterate': (d) => conceptRoundModal(d.id, d.img),
+  'concept-keep': (d) => conceptKeepModal(d.id, d.img),
+  'concept-view': (d) => modal({ title: 'Image', wide: true, body: `<img class="viewer-img" src="${d.src}">` }),
+  'concept-close': (d) => confirmModal('Done with this board?', 'Its round images are deleted from this PC. Anything you kept stays as a quality target or source file.', 'Done', () => api('DELETE', `/api/games/${S.gameId}/concepts/${d.id}`)),
+  'imagegen-clear-key': async () => { IMGEN.data = await api('PATCH', '/api/imagegen', { openaiKey: '', clearKey: true }); $('#st-imagegen')._html = ''; renderImagegenSettings(); toast('Key removed'); },
+  'studio-imagegen': () => { selectStudio(); setTimeout(() => $('#st-imagegen-sec')?.scrollIntoView({ behavior: 'smooth' }), 300); },
   'targets-share': async () => { toast('Sharing targets…'); await api('POST', `/api/games/${S.gameId}/targets/share`); },
   'dn-breakdown':async (d) => { toast('Breaking it into tasks…'); await api('POST', `/api/dept-notes/${d.id}/breakdown`); },
   'dn-delete': (d) => confirmModal('Delete this note?', "It hasn't been broken into tasks yet, so nothing else changes.", 'Delete', () => api('DELETE', `/api/dept-notes/${d.id}`)),

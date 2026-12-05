@@ -30,7 +30,14 @@ export const fileOf = (t) => path.join(root, t.gameId, t.id, t.file);
 const assetList = (list) => (Array.isArray(list) ? list : []).filter((a) => a?.name).slice(0, 30)
   .map((a) => ({ name: String(a.name).slice(0, 80), category: String(a.category || 'other'), refs: (a.refs || []).slice(0, 4).map(String) }));
 
-export function add(gameId, { discipline = 'art', title, notes = '', tags = '', category = '', assets = [], name, data }) {
+// What the director wants from a target, in their words, and what Ballast learned chasing it.
+//   intent   - what it's for: the job it does in the game, the feeling, where it applies
+//   likes    - specifically what they like about it (fine if it's just "I like it")
+//   lessons  - rules learned from rounds against it (the look critic adds them; the director edits)
+//   progress - the critic's last readings: what matches it now and what's still missing
+const lessonList = (v) => (Array.isArray(v) ? v : String(v || '').split('\n')).map((x) => String(typeof x === 'object' ? x?.text : x).trim()).filter(Boolean).slice(0, 12).map((text) => ({ text: text.slice(0, 400) }));
+
+export function add(gameId, { discipline = 'art', title, notes = '', intent = '', likes = '', tags = '', category = '', assets = [], name, data }) {
   const game = must(orch.getGame(gameId), 'Unknown game');
   must(data, 'Empty file');
   const file = path.basename(String(name || 'target.png')).replace(/[^\w.\-]+/g, '_').slice(-80);
@@ -40,6 +47,10 @@ export function add(gameId, { discipline = 'art', title, notes = '', tags = '', 
     discipline,
     title: String(title || file.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ')).trim().slice(0, 120),
     notes: String(notes || '').trim().slice(0, 2000),
+    intent: String(intent || '').trim().slice(0, 4000),
+    likes: String(likes || '').trim().slice(0, 4000),
+    lessons: [],
+    progress: [],
     tags: tagList(tags),
     category: String(category || ''),
     assets: assetList(assets),
@@ -60,6 +71,9 @@ export function update(id, patch) {
   const t = must(db.targets.find((x) => x.id === id), 'Unknown target');
   if (patch.title !== undefined) t.title = String(patch.title).trim().slice(0, 120) || t.title;
   if (patch.notes !== undefined) t.notes = String(patch.notes).trim().slice(0, 2000);
+  if (patch.intent !== undefined) t.intent = String(patch.intent).trim().slice(0, 4000);
+  if (patch.likes !== undefined) t.likes = String(patch.likes).trim().slice(0, 4000);
+  if (patch.lessons !== undefined) t.lessons = lessonList(patch.lessons);
   if (patch.tags !== undefined) t.tags = tagList(patch.tags);
   if (patch.category !== undefined) t.category = String(patch.category || '');
   if (patch.assets !== undefined) t.assets = assetList(patch.assets);
@@ -101,8 +115,42 @@ export const branchName = (t) => `${t.id.slice(3)}-${t.file}`;
 
 const appliesTo = (t) => (t.assets?.length ? `\n    Applies to: ${t.assets.map((a) => `${a.name} (${a.category}${a.refs.length ? `: ${a.refs.join(', ')}` : ''})`).join('; ')}` : '');
 
+// The director's words and what was learned, as indented lines under a target.
+export function wordsOf(t, pad = '    ') {
+  const one = (s) => String(s).replace(/\s*\n\s*/g, ' ');
+  return [
+    t.intent ? `Intention: ${one(t.intent)}` : '',
+    t.likes ? `What the director likes about it: ${one(t.likes)}` : '',
+    t.notes ? `Match: ${one(t.notes)}` : '',
+    t.lessons?.length ? `Learned so far (follow these): ${t.lessons.map((l) => one(l.text)).join(' | ')}` : '',
+    t.progress?.length ? `Last check against it (${t.progress[0].subject || 'a round'}, ${t.progress[0].score ?? '?'}/10): still missing ${one(t.progress[0].missing || 'nothing named')}` : '',
+  ].filter(Boolean).map((x) => `\n${pad}${x}`).join('');
+}
+
 export function describe(list, { local }) {
-  return list.map((t) => `- ${t.title}${t.category ? ` {${t.category}}` : ''}${t.tags.length ? ` [${t.tags.join(', ')}]` : ''}: ${local ? fileOf(t) : branchName(t)}${t.notes ? `\n    Match: ${t.notes.replace(/\n/g, ' ')}` : ''}${appliesTo(t)}`).join('\n');
+  return list.map((t) => `- ${t.title}${t.category ? ` {${t.category}}` : ''}${t.tags.length ? ` [${t.tags.join(', ')}]` : ''}: ${local ? fileOf(t) : branchName(t)}${wordsOf(t)}${appliesTo(t)}`).join('\n');
+}
+
+// The look critic's reading of one round against each reference: what matches, what's missing, and
+// any rule worth keeping. Lessons collect on the target (newest first, no repeats, at most 12) and
+// travel with it to every later ticket and critique, so each round starts from what was learned.
+export function learn(gameId, readings = [], { subject = '', round = 0, score = null } = {}) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9#]+/g, ' ').trim();
+  let changedAny = false;
+  for (const r of readings || []) {
+    const t = db.targets.find((x) => x.gameId === gameId && (x.id === r.id || norm(x.title) === norm(r.title)));
+    if (!t) continue;
+    t.progress = [{ at: Date.now(), subject: String(subject).slice(0, 80), round, score, matches: String(r.matches || '').slice(0, 500), missing: String(r.missing || '').slice(0, 500) }, ...(t.progress || [])].slice(0, 8);
+    const have = new Set((t.lessons || []).map((l) => norm(l.text)));
+    for (const text of (r.lessons || []).map((x) => String(x).trim()).filter(Boolean)) {
+      if (have.has(norm(text))) continue;
+      t.lessons = [{ text: text.slice(0, 400), from: 'critic', at: Date.now() }, ...(t.lessons || [])].slice(0, 12);
+      have.add(norm(text));
+    }
+    changedAny = true;
+  }
+  if (changedAny) { save(); changed(); }
+  return changedAny;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +170,7 @@ export async function share(gameId) {
   const index = `# Ballast quality targets for ${game.name}\n\nReference images the director chose to set the quality bar. Match them; don't copy them.\n\n${
     ['gameplay', 'art', 'audio', 'backend'].map((d) => {
       const ts = list.filter((t) => t.discipline === d);
-      return ts.length ? `## ${d}\n${ts.map((t) => `- \`${branchName(t)}\`: ${t.title}${t.tags.length ? ` (${t.tags.join(', ')})` : ''}${t.notes ? `\n  Match: ${t.notes.replace(/\n/g, ' ')}` : ''}${appliesTo(t).replace(/\n {4}/, '\n  ')}`).join('\n')}\n` : '';
+      return ts.length ? `## ${d}\n${ts.map((t) => `- \`${branchName(t)}\`: ${t.title}${t.tags.length ? ` (${t.tags.join(', ')})` : ''}${wordsOf(t, '  ')}${appliesTo(t).replace(/\n {4}/, '\n  ')}`).join('\n')}\n` : '';
     }).join('\n')}`;
   const indexFile = path.join(root, gameId, 'README.md');
   fs.mkdirSync(path.dirname(indexFile), { recursive: true });

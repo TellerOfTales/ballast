@@ -51,7 +51,7 @@ export function references(game) {
   return db.targets.filter((t) => t.gameId === game.id && t.discipline === 'art').map((t) => ({ ...t, role: l.refs[t.id]?.role || 'look', take: l.refs[t.id]?.take || '' }));
 }
 export const usable = (game) => references(game).filter((r) => r.role !== 'skip');
-export const refLine = (r, local = true) => `- ${r.title} [${ROLES[r.role]}]${r.take ? `: take ${r.take}` : ''}${local ? ` (file: ${targets.fileOf(r)})` : ` (in the ${targets.TARGETS_BRANCH} branch: ${targets.branchName(r)})`}${READABLE.test(r.file) ? '' : ' (not an image Claude can open)'}`;
+export const refLine = (r, local = true) => `- ${r.title} [${ROLES[r.role]}]${r.take ? `: take ${r.take}` : ''}${local ? ` (file: ${targets.fileOf(r)})` : ` (in the ${targets.TARGETS_BRANCH} branch: ${targets.branchName(r)})`}${READABLE.test(r.file) ? '' : ' (not an image Claude can open)'}${targets.wordsOf(r)}`;
 
 export function setRef(gameId, { targetId, role, take } = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
@@ -140,7 +140,7 @@ export function draft(gameId, { note = '', kind = null, autoAccept = false, by =
       args: ['--model', db.settings.lookModel || 'opus', '--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', '--add-dir', tdir, ...jungledocs.forRun(game).args, '--json-schema', JSON.stringify(DRAFT_SCHEMA)],
       prompt: `You are the art director's look-development lead on "${game.name}". ${cur && note ? 'Revise the look bible to answer the director\'s note.' : 'Write the look bible: the specific look the director wants, written as rules an artist (another AI model working in code or Blender, without your eyes) can follow and a critic can check.'}
 
-Open every reference image below with Read and study it closely before writing anything. Each has a role: take only that from it (a palette reference gives colours, not subject matter; an "avoid" reference shows what the look is NOT). Sample real colours for the palette as #rrggbb. Be concrete and measurable: numbers, hex colours, ratios, pixel sizes, never "moody" or "high quality" on their own. Where references disagree, follow the roles and the director's takes, and say what you chose.
+Open every reference image below with Read and study it closely before writing anything. Each has a role: take only that from it (a palette reference gives colours, not subject matter; an "avoid" reference shows what the look is NOT). Sample real colours for the palette as #rrggbb. Be concrete and measurable: numbers, hex colours, ratios, pixel sizes, never "moody" or "high quality" on their own. Where references disagree, follow the roles and the director's takes, and say what you chose. Each reference may carry the director's intention for it and what they like about it: those are the point of the reference, so the bible must deliver them. Lessons learned in earlier rounds are hard-won: keep them as rules unless the director's note overturns one.
 
 References:
 ${refs.map((r) => refLine(r)).join('\n')}
@@ -262,6 +262,15 @@ const CRITIC = {
     checks: { type: 'array', items: { type: 'object', required: ['name', 'result', 'note'], properties: { name: { type: 'string' }, result: { enum: ['pass', 'fail', 'unclear'] }, note: { type: 'string' } } } },
     deltas: { type: 'array', maxItems: 8, items: { type: 'string' }, description: 'The biggest differences from the look, most important first, each concrete and fixable: what is wrong, what the reference does, the change to make (with hexes, numbers).' },
     keep: { type: 'array', maxItems: 5, items: { type: 'string' }, description: 'What already matches and must not change.' },
+    refs: {
+      type: 'array', maxItems: 14, description: 'One reading per reference you were given: how this round stands against that reference and the director\'s intention for it.',
+      items: { type: 'object', required: ['title', 'matches', 'missing'], properties: {
+        title: { type: 'string', description: 'The reference title exactly as listed.' },
+        matches: { type: 'string', description: 'What this round already gets right against it.' },
+        missing: { type: 'string', description: 'What is still missing against it, most important first. Empty if nothing.' },
+        lessons: { type: 'array', maxItems: 2, items: { type: 'string' }, description: 'Only when this round taught something lasting about reaching this reference: a concrete rule a future artist must follow ("rust stays desaturated, #7a5a46, never orange"; "outlines 1 px at 320x180, not 2"). Leave empty when nothing new was learned. Never restate a lesson already listed.' },
+      } },
+    },
   },
 };
 
@@ -280,7 +289,7 @@ export async function critique(game, subject, round, task) {
     account: acct,
     cwd: path.join(paths.artifacts, game.id),
     args: ['--model', db.settings.lookModel || 'opus', '--tools', 'Read', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', '--add-dir', path.join(paths.targets, game.id), '--add-dir', path.join(paths.artifacts, game.id), '--json-schema', JSON.stringify(CRITIC)],
-    prompt: `You are a strict art director's eye. Judge whether these captures of "${subject.name}" (${subject.kind}, round ${round.n}) are on the look the references and the look bible define. Open every capture and every reference with Read and compare them side by side: palette, values, lighting, materials, shapes, pixel and outline treatment, camera, post. Judge the look, not whether the content is finished. Be concrete: name colours as hexes, sizes and ratios as numbers, and say what the reference does.
+    prompt: `You are a strict art director's eye. Judge whether these captures of "${subject.name}" (${subject.kind}, round ${round.n}) are on the look the references and the look bible define. Open every capture and every reference with Read and compare them side by side: palette, values, lighting, materials, shapes, pixel and outline treatment, camera, post. Judge the look, not whether the content is finished. Weigh each reference by the director's intention for it and what they like about it: that is what they want delivered, so say plainly where the round falls short of it. Check every lesson already learned: a round that breaks one fails it. Be concrete: name colours as hexes, sizes and ratios as numbers, and say what the reference does.
 
 Captures (round ${round.n}):
 ${caps.map((a) => `- ${artFile(a)}`).join('\n')}
@@ -290,7 +299,10 @@ ${refs.map((r) => refLine(r)).join('\n')}
 ${b ? `\nThe look bible:\n${bibleText(b)}\n` : ''}${subject.brief ? `\nThe brief: ${clip(subject.brief, 1200)}\n` : ''}${task.summary ? `\nThe artist's report: ${clip(task.summary, 1500)}\n` : ''}`,
   });
   if (result) recordUsage({ account: acct, gameId: game.id, kind: 'look-critic', result });
-  return must(result?.structured_output, clip(result?.result, 300) || 'No critique came back.');
+  const out = must(result?.structured_output, clip(result?.result, 300) || 'No critique came back.');
+  // Each reading and lesson goes back onto its target, so the next round starts from it.
+  try { targets.learn(game.id, (out.refs || []).map((x) => ({ ...x, id: refs.find((r) => r.title === x.title)?.id })), { subject: subject.name, round: round.n, score: out.score }); } catch { /* a reading that names no target is just dropped */ }
+  return out;
 }
 
 // Variants: "VARIANT A: cool purple shadows #3b3550" lines in the report, captures named -vA, -vB…

@@ -128,6 +128,23 @@ const TOOLS = [
     },
   },
   {
+    name: 'source_files',
+    description: "Files people made for this game (advanced pipeline): textures, drawings, 3D models (FBX and others), sounds, music, scripts. Each says whether to use it as it is, build from it, or only reference it. With no arguments, the ones matching your current task. Open them with Read; credit any you use in CREDITS.md.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        subject: { type: 'string', description: 'What you are working on, e.g. "barrel" or "title music".' },
+        kind: { type: 'string', enum: ['texture', 'drawing', 'model', 'audio', 'music', 'image', 'video', 'script', 'other'] },
+        all: { type: 'boolean', description: 'Every source file, not just the ones matching your task.' },
+      },
+    },
+  },
+  {
+    name: 'moments_catalog',
+    description: "The director's catalog of moments (story beats, player moments, set pieces, dialogue, Easter eggs) and where each belongs. Check it before building or changing a level or section, so you leave room for them.",
+    inputSchema: { type: 'object', properties: { place: { type: 'string', description: 'A level, section or place, e.g. "the mine". Leave out for all.' } } },
+  },
+  {
     name: 'task_dept_note',
     description: "Break a department note from the director (e.g. \"D3\") into board tasks. Creates the tasks for the whole team, links them to the note and marks the note TASKED; it's archived automatically once they're all done.",
     inputSchema: {

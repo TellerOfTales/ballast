@@ -19,6 +19,8 @@ import * as review from './review.mjs';
 import * as inbox from './inbox.mjs';
 import * as deptnotes from './deptnotes.mjs';
 import * as targets from './targets.mjs';
+import * as sources from './sources.mjs';
+import * as moments from './moments.mjs';
 import * as subagents from './subagents.mjs';
 import * as delegates from './delegates.mjs';
 import * as policy from './policy.mjs';
@@ -169,6 +171,7 @@ export function publicState() {
     inbox: db.inbox,
     deptNotes: db.deptNotes,
     targets: db.targets,
+    sources: db.sources,
     usageReports: db.usageReports.slice(-20),
     jungleDocs: jungledocs.publicState(),
     disciplines: review.DISCIPLINES.map(({ id, label }) => ({ id, label })),
@@ -518,6 +521,11 @@ export function updateGame(id, patch) {
     if (game.autopilot) wakeIdle(game.id);
   }
   if (patch.priority !== undefined) game.priority = Math.min(3, Math.max(1, Number(patch.priority) || 2));
+  // The advanced pipeline: an opt-in per game, each part on or off on its own (README: Advanced pipeline).
+  if (patch.advanced !== undefined) {
+    const a = patch.advanced || {};
+    game.advanced = { on: !!a.on, sources: a.sources !== false, moments: a.moments !== false, concepts: a.concepts !== false, tools: a.tools === undefined ? (game.advanced?.tools ?? sources.DEFAULT_TOOLS) : String(a.tools || '').trim().slice(0, 200) };
+  }
   if (patch.usagePolicy) {
     game.usagePolicy = policy.normalize(patch.usagePolicy);
     setTimeout(() => { for (const acct of db.accounts) syncPolicy(game, acct); pump(); wakeIdle(game.id); }, 100);
@@ -1665,7 +1673,8 @@ export async function agentApi(agentId, tool, args = {}) {
       // Working in a department means picking up that department's waiting notes too.
       const note = deptnotes.pickFor(agent, game, discipline);
       const refs = targets.forTask({ ...t, discipline }, game);
-      return `Claimed #${t.num}: ${t.title}${t.detail ? `\n${t.detail}` : ''}\n\n${P.reviewRuleLocal({ task: t, game, policy })}\n${P.checkLine(game)}${P.deliveryLine(nextDelivery(game))}${refs.length ? `\n\n${P.targetsLocal(targets.describe(refs, { local: true }))}` : ''}${lookdev.claimNote(game, t, { local: true })}${note ? `\n\n${P.deptNoteLocal({ note, label: deptnotes.label(discipline), ref: deptnotes.ref(note), taskNum: t.num })}` : ''}`;
+      const own = sources.forTask({ ...t, discipline }, game);
+      return `Claimed #${t.num}: ${t.title}${t.detail ? `\n${t.detail}` : ''}\n\n${P.reviewRuleLocal({ task: t, game, policy })}\n${P.checkLine(game)}${P.deliveryLine(nextDelivery(game))}${refs.length ? `\n\n${P.targetsLocal(targets.describe(refs, { local: true }))}` : ''}${own.length ? `\n\n${sources.local(sources.describe(own, { local: true }))}` : ''}${sources.audioNote(game, { ...t, discipline })}${sources.toolsNote(game, { ...t, discipline })}${moments.note(game, t)}${lookdev.claimNote(game, t, { local: true })}${note ? `\n\n${P.deptNoteLocal({ note, label: deptnotes.label(discipline), ref: deptnotes.ref(note), taskNum: t.num })}` : ''}`;
     }
     case 'board_done': {
       const t = byNum(args.task_id);
@@ -1686,6 +1695,22 @@ export async function agentApi(agentId, tool, args = {}) {
       if (args.subject) list = targets.forTask({ title: args.subject, discipline: args.discipline || held?.discipline || 'art' }, game);
       else if (!args.discipline && held) list = targets.forTask(held, game);
       return list.length ? `Quality targets (open the files with Read):\n${targets.describe(list, { local: true })}` : 'No quality targets for that yet.';
+    }
+    case 'source_files': {
+      if (!sources.enabled(game)) return "This game doesn't use source files (the advanced pipeline's Sources are off).";
+      const held = heldTask(agent.id);
+      let list = db.sources.filter((x) => x.gameId === game.id);
+      if (args.subject) list = sources.forTask({ title: args.subject, discipline: held?.discipline }, game);
+      else if (held && !args.all) { const m = sources.forTask(held, game); if (m.length) list = m; }
+      if (args.kind) list = list.filter((x) => x.kind === args.kind);
+      return list.length ? sources.local(sources.describe(list.slice(0, 20), { local: true })) : 'No source files match that.';
+    }
+    case 'moments_catalog': {
+      if (!moments.enabled(game)) return "This game doesn't keep a moments catalog (the advanced pipeline's Moments are off).";
+      const all = (game.moments || []).filter((m) => m.status !== 'cut' && m.status !== 'idea');
+      const q = String(args.place || '').toLowerCase();
+      const list = q ? all.filter((m) => `${m.where} ${m.title}`.toLowerCase().includes(q)) : all;
+      return list.length ? `The director's moments${q ? ` for "${args.place}"` : ''}:\n${list.slice(0, 30).map((m) => `- ${moments.describe(m)} [${m.status}]`).join('\n')}` : 'No moments for that yet.';
     }
     case 'open_delegate': {
       if (fxFor(agent).noFanout || fxFor(agent).stop) throw new Error("This game's usage rules don't allow delegate chats on your account right now. Do the work yourself.");

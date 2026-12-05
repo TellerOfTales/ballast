@@ -16,6 +16,8 @@ export const paths = {
   cloud: path.join(HOME, 'cloud'),
   clones: path.join(HOME, 'clones'), // GitHub repos of cloud-run games
   targets: path.join(HOME, 'targets'), // quality target images per game
+  sources: path.join(HOME, 'sources'), // source files people made, per game (advanced pipeline)
+  concepts: path.join(HOME, 'concepts'), // image studio scratch rounds, per game and board
   assets: path.join(HOME, 'assets'), // per-game asset index (file scan + AI catalog)
   studioAttachments: path.join(HOME, 'studio', 'attachments'),
   tmp: path.join(HOME, 'tmp'),
@@ -69,6 +71,7 @@ const DEFAULTS = {
   inbox: [], // Director's Inbox: questions agents asked without stopping
   deptNotes: [], // notes left for a whole department, tracked until their tasks are done
   targets: [], // quality targets: reference images per department
+  sources: [], // source files people made, per game (advanced pipeline)
   usageReports: [], // periodic session/weekly limit reports, newest last
   audits: [], // Bartle audits: the audiences each game serves and how to market it to them
   devices: [], // phones paired to Ballast (hashed keys; revocable)

@@ -21,6 +21,8 @@ import * as focus from './focus.mjs';
 import * as gddedit from './gddedit.mjs';
 import * as deptnotes from './deptnotes.mjs';
 import * as targets from './targets.mjs';
+import * as sources from './sources.mjs';
+import * as moments from './moments.mjs';
 import * as lookdev from './lookdev.mjs';
 import * as agentsettings from './agentsettings.mjs';
 
@@ -200,6 +202,12 @@ export async function dispatch(agent, item) {
     // Quality targets for these tasks, read from the targets branch (cloud can't see this PC).
     const refs = [...new Map(tasks.flatMap((t) => targets.forTask({ ...t, discipline: t.discipline || review.disciplineOf(t.title) }, game)).map((r) => [r.id, r])).values()];
     if (refs.length && game.targetsShared && !game.targetsShared.error) prompt += `\n\n${P.targetsCloud(targets.describe(refs, { local: false }), targets.TARGETS_BRANCH)}`;
+    // The director's own files for these tasks (advanced pipeline), from the sources branch.
+    const own = [...new Map(tasks.flatMap((t) => sources.forTask({ ...t, discipline: t.discipline || review.disciplineOf(t.title) }, game)).map((s) => [s.id, s])).values()];
+    if (own.length && game.sourcesShared && !game.sourcesShared.error) prompt += `\n\n${sources.cloud(sources.describe(own, { local: false }))}`;
+    prompt += sources.audioNote(game, tasks.map((t) => ({ ...t, discipline: t.discipline || review.disciplineOf(t.title) })));
+    prompt += moments.note(game, tasks);
+    prompt += sources.toolsNote(game, tasks.map((t) => ({ ...t, discipline: t.discipline || review.disciplineOf(t.title) })));
     // The look bible and every art reference with its role, for art, UI and VFX tickets.
     const look = tasks.find((t) => lookdev.isVisual(t));
     if (look) prompt += lookdev.claimNote(game, look, { local: false });

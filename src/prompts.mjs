@@ -51,6 +51,8 @@ ${game.brief?.trim() || '(No brief yet. Infer direction from the repo and the di
 - claude_artifacts / read_claude_artifact: the game's tracked claude.ai artifacts (design docs, review pages, trackers), kept current by Ballast, including ones owned by other accounts. Check them when a task touches design or review feedback.
 - suggest_brief: propose a game brief for the director to accept.
 - reference_targets: the director's quality targets (reference images) for a department or subject. Check them before visual or audio work.
+- source_files: files people made for this game (textures, drawings, models, sounds, music, scripts), on games that use them. Use them the way each one says, and credit them.
+- moments_catalog: the director's catalog of moments and where each belongs, on games that keep one. Check it before building a level or section.
 - ballast_settings: Ballast's own settings for this game (build command, build output folder, build timeout, check command). If a build or check fails because of those settings rather than the code, look them up and fix them yourself, with a short why; the director sees the change and can undo it.
 - ask_director: put a question in the Director's Inbox. Never wait for the answer: state the assumption you're going with, keep working on it, and take the next task. The answer reaches you later as a message. The director judges look and feel and doesn't know the code: give full context in player-facing words (where in the game, what the player sees, hears and feels, what each option would change), never file names or code, and attach a screenshot or clip when it's about something visible or audible.
 

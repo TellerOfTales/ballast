@@ -66,7 +66,7 @@ async function cloneOf(game) {
   return { dir: root, sharedWith: users };
 }
 
-const mediaDirs = (gameId) => [path.join(paths.artifacts, gameId), path.join(paths.games, gameId, 'attachments'), path.join(paths.targets, gameId)];
+const mediaDirs = (gameId) => [path.join(paths.artifacts, gameId), path.join(paths.games, gameId, 'attachments'), path.join(paths.targets, gameId), path.join(paths.sources, gameId), path.join(paths.concepts, gameId)];
 // Only outputs inside Ballast's own builds folder (a record could point anywhere).
 const ownOutput = (b) => b.outDir && inside(b.outDir, paths.builds) && fs.existsSync(b.outDir);
 const buildOutputs = (gameId) => db.builds.filter((b) => b.gameId === gameId && ownOutput(b)).map((b) => b.outDir);
@@ -95,7 +95,7 @@ async function leftovers() {
     const unpushed = fs.existsSync(path.join(p, '.git')) ? (await git.git(p, ['log', '--branches', '--not', '--remotes', '--format=%h', '-n', '1']).catch(() => '')).trim() : '';
     out.push({ path: p, label: `Repo copy "${d}"`, bytes: await bytesIn(p), keep: unpushed ? 'It has commits that aren\'t on GitHub.' : null });
   }
-  for (const [base, what] of [[paths.builds, 'Builds'], [paths.games, 'Feed and files'], [paths.artifacts, 'Captures'], [paths.targets, 'Quality targets'], [paths.assets, 'Asset index']]) {
+  for (const [base, what] of [[paths.builds, 'Builds'], [paths.games, 'Feed and files'], [paths.artifacts, 'Captures'], [paths.targets, 'Quality targets'], [paths.sources, 'Source files'], [paths.concepts, 'Image studio rounds'], [paths.assets, 'Asset index']]) {
     for (const d of fs.existsSync(base) ? fs.readdirSync(base) : []) {
       // Some are folders (game_x), some files (game_x.json): compare the id part only.
       const id = (d.match(/^game_[a-z0-9]+/i) || [])[0];
@@ -153,8 +153,10 @@ export async function free(gameId, { clone = true, builds = true, media = false 
       bytes += n;
       db.artifacts = db.artifacts.filter((a) => a.gameId !== game.id);
       if (db.targets) db.targets = db.targets.filter((t) => t.gameId !== game.id);
+      if (db.sources) db.sources = db.sources.filter((s) => s.gameId !== game.id);
+      game.concepts = [];
       game.storage = { ...game.storage, mediaRemoved: true, at: Date.now() };
-      done.push('captures, attachments and quality targets');
+      done.push('captures, attachments, quality targets and source files');
     }
   }
   game.storage = { ...game.storage, freedBytes: (game.storage?.freedBytes || 0) + bytes };
