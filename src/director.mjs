@@ -9,6 +9,13 @@
 // tokens and cost are recorded. The pass is then kept (committed on ballast/direct), discarded, or sent
 // to the game (pushed as a branch with a ticket to merge it).
 //
+// Notes are the director's thoughts left in the level as they play: they press the note key, the game
+// freezes and lets go of the mouse, they click what it's about (a thing, a prop in hand, a piece of UI,
+// or nothing: "that sound keeps repeating") and say what they want. Each note has a pin where it was
+// left, a thread (the agent's replies, the director's answers), and its own agent (or the moment's or
+// system's agent when it's about one). When the agent finishes, the files it changed are committed on
+// ballast/direct as that note's change, and the pin goes: a note that's gone is a change that's in.
+//
 // Systems are lenses on the game the way a designer parses it (thirst and water, the creature's
 // pressure, the torch's battery): the tunable constants that drive it (exported UPPER_CASE objects,
 // read and set live in the running game, written back to source on Keep), the things in the scene that
@@ -26,11 +33,14 @@ import * as claude from './claude.mjs';
 import * as orch from './orchestrator.mjs';
 import * as moments from './moments.mjs';
 import * as policy from './policy.mjs';
+import * as lookdev from './lookdev.mjs';
 import { pickAccount } from './ask.mjs';
 import { recordUsage } from './usage.mjs';
 
 export const BRANCH = 'ballast/direct';
-const BRIDGE_SRC = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'public', 'director-bridge.js');
+const PUBLIC = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'public');
+const BRIDGE_SRC = path.join(PUBLIC, 'director-bridge.js');
+const HEAD_SRC = path.join(PUBLIC, 'director-head.js');
 const CONFIG = '.ballast-direct.vite.config.mjs';
 const BRIDGE_DIR = '.ballast-direct';
 const must = (v, msg, status = 400) => { if (!v) throw Object.assign(new Error(msg), { status }); return v; };
@@ -39,7 +49,7 @@ const stages = new Map(); // gameId -> { proc, log: [] }
 const running = new Map(); // session id -> child process
 
 export const enabled = (game) => !!(game?.advanced?.on && game.advanced.direct !== false);
-const D = (game) => (game.direct ||= { page: '', systems: [], sessions: [], stage: { state: 'off' } });
+const D = (game) => { const d = (game.direct ||= { page: '', systems: [], sessions: [], stage: { state: 'off' } }); d.notes ||= []; return d; };
 const projectDir = (game) => (game.subdir ? path.join(game.repoPath, game.subdir) : game.repoPath);
 const worktree = (game) => path.join(git.worktreeRoot(game.repoPath), '_direct');
 const wtProject = (game) => (game.subdir ? path.join(worktree(game), game.subdir) : worktree(game));
@@ -100,12 +110,19 @@ async function prepare(game) {
   if (want.length) fs.appendFileSync(ex, `${have && !have.endsWith('\n') ? '\n' : ''}# Ballast's Direct tab\n${want.join('\n')}\n`);
   fs.mkdirSync(path.join(proj, BRIDGE_DIR), { recursive: true });
   fs.copyFileSync(BRIDGE_SRC, path.join(proj, BRIDGE_DIR, 'director-bridge.js'));
+  fs.copyFileSync(HEAD_SRC, path.join(proj, BRIDGE_DIR, 'director-head.js'));
   return proj;
 }
 
-const HEAD_JS = "window.__THREE_DEVTOOLS__=window.__THREE_DEVTOOLS__||new EventTarget();window.__ballastSeen=[];window.__THREE_DEVTOOLS__.addEventListener('observe',function(e){window.__ballastSeen.push(e.detail)});";
+// The director's page, warmed up when the dev server starts so it opens fast (its HTML and the modules it
+// imports are transformed ahead of the first visit).
+function warmFiles(game) {
+  const page = String(D(game).page || '/index.html').split(/[?#]/)[0].replace(/^\/+/, '') || 'index.html';
+  const file = page.endsWith('.html') ? page : `${page.replace(/\/$/, '')}/index.html`;
+  return fs.existsSync(path.join(wtProject(game), file)) ? [`./${file}`] : [];
+}
 
-function configText(port) {
+function configText(port, warm = []) {
   return `// Written by Ballast for its Direct tab (the director's editor). Not part of the game: it is listed in
 // .git/info/exclude and only Ballast's dev server for this folder uses it. It loads the game's own Vite
 // config and adds one thing: the director bridge, injected into the game's pages.
@@ -114,11 +131,12 @@ const loaded = await loadConfigFromFile({ command: 'serve', mode: 'development' 
 export default mergeConfig(loaded?.config || {}, {
   clearScreen: false,
   cacheDir: '${BRIDGE_DIR}/vite-cache',   // its own pre-bundle cache, not the game's shared node_modules/.vite
-  server: { host: '127.0.0.1', port: ${port}, strictPort: true, open: false },
+  server: { host: '127.0.0.1', port: ${port}, strictPort: true, open: false, warmup: { clientFiles: ${JSON.stringify(warm)} } },
   plugins: [{
     name: 'ballast-director-bridge',
+    // The head script first (a plain script, so it runs before any of the game's code), then the bridge.
     transformIndexHtml: { order: 'pre', handler: () => [
-      { tag: 'script', children: ${JSON.stringify(HEAD_JS)}, injectTo: 'head-prepend' },
+      { tag: 'script', attrs: { src: '/${BRIDGE_DIR}/director-head.js' }, injectTo: 'head-prepend' },
       { tag: 'script', attrs: { type: 'module', src: '/${BRIDGE_DIR}/director-bridge.js' }, injectTo: 'head-prepend' },
     ] },
   }],
@@ -157,11 +175,11 @@ async function startOnce(gameId) {
   must(sup.ok, sup.why);
   const cur = stages.get(game.id);
   if (cur?.proc && cur.proc.exitCode === null) return status(gameId);
-  setStage(game, { state: 'starting', why: '', since: Date.now() });
+  setStage(game, { state: 'starting', why: '', since: Date.now(), wanted: true });
   try {
     const proj = await prepare(game);
     const port = await freePort();
-    fs.writeFileSync(path.join(proj, CONFIG), configText(port));
+    fs.writeFileSync(path.join(proj, CONFIG), configText(port, warmFiles(game)));
     const vite = path.join(proj, 'node_modules', 'vite', 'bin', 'vite.js');
     const proc = spawn(process.execPath, [vite, '--config', CONFIG], { cwd: proj, env: { ...process.env, BROWSER: 'none', FORCE_COLOR: '0' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const st = { proc, log: [] };
@@ -195,8 +213,8 @@ async function startOnce(gameId) {
 export function stop(gameId) {
   const game = getGame(gameId);
   const st = stages.get(game.id);
-  if (st?.proc && st.proc.exitCode === null) { st.stopping = true; setStage(game, { state: 'stopping' }); claude.killTree(st.proc); }
-  else setStage(game, { state: 'off', pid: null });
+  if (st?.proc && st.proc.exitCode === null) { st.stopping = true; setStage(game, { state: 'stopping', wanted: false }); claude.killTree(st.proc); }
+  else setStage(game, { state: 'off', pid: null, wanted: false });
   return status(gameId);
 }
 
@@ -388,17 +406,19 @@ export function suggest(game, words) {
 const subjectOf = (game, s) => {
   if (s.kind === 'moment') return (game.moments || []).find((m) => m.id === s.refId);
   if (s.kind === 'system') return D(game).systems.find((x) => x.id === s.refId);
+  if (s.kind === 'note') return D(game).notes.find((x) => x.id === s.refId);
   return null;
 };
 
 export function openSession(gameId, { kind = 'scene', refId = null, model = '' } = {}) {
   const game = getGame(gameId);
-  must(['moment', 'system', 'scene'].includes(kind), 'Unknown kind');
+  must(['moment', 'system', 'scene', 'note'].includes(kind), 'Unknown kind');
   const d = D(game);
   const have = d.sessions.find((s) => s.kind === kind && (s.refId || null) === (refId || null) && !s.closed);
   if (have) return have;
   const subj = kind === 'scene' ? { title: 'The scene' } : must(subjectOf(game, { kind, refId }), `Unknown ${kind}`, 404);
-  const s = { id: uid('ds'), kind, refId, title: clip(kind === 'moment' ? `M${subj.num} ${subj.title}` : subj.name || subj.title, 80), model: model || db.settings.directModel || 'sonnet', status: 'idle', turns: [], tokens: 0, cost: 0, createdAt: Date.now() };
+  const title = kind === 'moment' ? `M${subj.num} ${subj.title}` : kind === 'note' ? `Note ${subj.num}: ${subj.text}` : subj.name || subj.title;
+  const s = { id: uid('ds'), kind, refId, title: clip(title, 80), model: model || db.settings.directModel || 'sonnet', status: 'idle', turns: [], queue: [], tokens: 0, cost: 0, createdAt: Date.now() };
   d.sessions.push(s);
   save(); changed();
   return s;
@@ -417,22 +437,58 @@ export function stopSession(gameId, sid) {
   if (child) { claude.killTree(child); running.delete(sid); }
   const game = getGame(gameId);
   const s = D(game).sessions.find((x) => x.id === sid);
-  if (s?.status === 'working') { s.status = 'idle'; const t = s.turns.at(-1); if (t && !t.done) { t.done = Date.now(); t.error = 'Stopped by the director.'; } save(); changed(); }
+  if (s?.status === 'working') {
+    s.status = 'idle';
+    const t = s.turns.at(-1);
+    if (t && !t.done) { t.done = Date.now(); t.error = 'Stopped by the director.'; noteAfter(game, s, t); }
+    for (const q of s.queue || []) { const n = D(game).notes.find((x) => x.id === q.noteId); if (n) { n.status = 'failed'; n.thread.push({ from: 'ballast', text: 'Stopped by the director before the agent got to it.', at: Date.now() }); } }
+    s.queue = [];
+    save(); changed();
+  }
 }
 
-function where(pick, camera) {
+function where(pick, camera, { ui = null, sounds = [] } = {}) {
   const v = (p) => (p ? `(${p.x}, ${p.y}, ${p.z})` : '');
   const lines = [];
-  if (pick?.name) lines.push(`Selected in the scene: "${pick.name}" (${pick.type || 'object'})${pick.path?.length ? `, under ${pick.path.map((p) => p.name).join(' › ')}` : ''}; position ${v(pick.pos)}${pick.size ? `, size ${v(pick.size)}` : ''}${pick.point ? `; clicked at ${v(pick.point)}` : ''}${pick.mesh ? `; mesh ${pick.mesh}` : ''}.`);
-  if (camera?.mode) lines.push(`Camera: ${camera.mode === 'play' ? "the game's own" : camera.mode === 'top' ? 'top-down view' : 'free camera'} at ${v(camera.pos)}${camera.player ? `; the player is at ${v(camera.player)}` : ''}.`);
+  if (pick?.name) lines.push(`Selected in the ${pick.scene ? `second scene drawn over the level (${pick.scene}: likely what the player holds or a view model)` : 'scene'}: "${pick.name}" (${pick.otype || pick.type || 'object'})${pick.path?.length ? `, under ${pick.path.map((p) => p.name).join(' › ')}` : ''}; position ${v(pick.center || pick.pos)}${pick.size ? `, size ${v(pick.size)}` : ''}${pick.point ? `; clicked at ${v(pick.point)}` : ''}${pick.mesh ? `; mesh ${pick.mesh}` : ''}${pick.userData ? `; userData ${pick.userData}` : ''}.`);
+  if (ui) lines.push(`Clicked on the game's page UI (not the 3D scene): <${ui.tag}>${ui.id ? ` #${ui.id}` : ''}${ui.cls ? ` class "${ui.cls}"` : ''}, selector \`${ui.selector}\`${ui.text ? `, showing "${ui.text}"` : ''}; on screen at ${ui.rect?.x},${ui.rect?.y} size ${ui.rect?.w}×${ui.rect?.h}; font ${ui.font}, colour ${ui.color}, background ${ui.background}.`);
+  if (camera?.mode) lines.push(`Camera: ${camera.mode === 'play' ? "the game's own (the player's view)" : camera.mode === 'top' ? 'top-down view' : 'free camera'} at ${v(camera.pos)}${camera.player ? `; the player is at ${v(camera.player)}` : ''}.`);
+  if (sounds?.length) lines.push(`Sounds playing when they left the note: ${sounds.map((x) => `${x.file}${x.loop ? ' (looping)' : ''}${x.count > 1 ? ` ×${x.count}` : ''}${x.seconds ? `, ${x.seconds} s long` : ''}`).join('; ')}.`);
   return lines.join('\n');
 }
+
+const NOTE_KINDS = {
+  gameplay: 'gameplay: how it plays and feels (controls, timing, difficulty, pacing)',
+  moment: 'a moment: something that happens at a time and should land (a reveal, a collapse, a scare, a quick-time event)',
+  art: "art direction: how it looks (shapes, materials, colour, light, composition), following the game's look",
+  audio: 'audio direction: how it sounds (what plays, when, how loud, how often, whether it loops cleanly)',
+  ui: "the game's interface: menus, HUD, prompts and text on screen",
+  systems: 'systems: the rules and numbers underneath (resources, rates, spawns, progression)',
+  general: 'anything else',
+};
+
+const TRIGGERS = `## Make timed things replayable
+When a note is about something that happens at a moment (an animation, a collapse, a scare, a light cue, a sound cue, a quick-time event), give the director a way to set it off again without replaying the level: register a debug trigger in the running game, dev only:
+\`\`\`js
+if (import.meta.env.DEV) {
+  window.__ballast ??= {};
+  (window.__ballast.triggers ??= {})['rubble-collapse'] = {
+    label: 'Rubble collapses', object: 'rubble-pile-3',   // the scene object it belongs to, if any
+    run: () => collapse(), reset: () => restoreRubble(), // reset puts it back to its before-state
+  };
+}
+\`\`\`
+Ballast shows these as Trigger and Reset buttons next to the note, the moment and the object. Things with a before and an after (intact → collapsed, lit → dark) need a reset so they can be watched again and again.`;
 
 function systemPrompt(game, s) {
   const subj = subjectOf(game, s);
   const d = D(game);
-  const kindLine = s.kind === 'moment' ? 'one moment' : s.kind === 'system' ? 'one system' : 'the scene in front of them';
+  const kindLine = s.kind === 'moment' ? 'one moment' : s.kind === 'system' ? 'one system' : s.kind === 'note' ? 'one note they left while playing' : 'the scene in front of them';
   let about = '';
+  if (s.kind === 'note' && subj) {
+    const bible = lookdev.bibleFile?.(game);
+    about = `\n## The note\nIt's about ${NOTE_KINDS[subj.kind] || NOTE_KINDS.general}.${subj.kind === 'art' && bible && fs.existsSync(bible) ? `\nThe game's look bible: ${bible} (read it before changing how anything looks).` : ''}${subj.kind === 'audio' ? '\nFind where the sound is loaded and played. Prefer fixing what the director heard (too often, too loud, a loop that clicks or repeats audibly, no variation) over new sounds; new or replacing sounds follow the studio audio rule (the director\'s own, then free CC0/CC-BY sounds, each credited in CREDITS.md).' : ''}${subj.kind === 'ui' ? '\nThe element they clicked is described with its CSS selector; find it in the page\'s HTML, CSS or the code that builds it.' : ''}\nThe note keeps a thread: the director can answer your reply, and their answer comes to you as the next message.\n`;
+  }
   if (s.kind === 'moment' && subj) {
     about = `\n## The moment\n${moments.describe(subj, { full: true })}${subj.start ? `\nIts start point: ${subj.start} (added to the page's address).` : '\nIt has no start point yet. If the game has no way to start a few seconds before this moment, add one (a URL query such as ?at=<name> that drops the player there in the right state) and give it in a ballast-moment block.'}${subj.pos ? `\nWhere it is in the level: (${subj.pos.x}, ${subj.pos.y}, ${subj.pos.z}).` : ''}\n`;
   } else if (s.kind === 'system' && subj) {
@@ -445,15 +501,22 @@ Work in small, fast steps:
 - Answer each note with the smallest change that does what it asks. No refactors, no builds, no full test runs; a quick targeted check is fine.
 - Stay on ${s.kind === 'scene' ? 'what they point at' : `this ${s.kind}`}. Don't change unrelated parts of the game.
 - Put the numbers they might tune (timings, intensities, rates, counts, distances) in a named exported constant object (UPPER_CASE) near the top of the module, one short comment per value. Ballast shows those as live sliders and writes values back when they keep them.
-- Don't commit, push or switch branches. Ballast keeps or discards the pass when the director says so.
-- Reply in two or three short sentences: what you changed and what to look for. If they need to replay from a point to see it, say how.
+- Don't commit, push or switch branches. Ballast commits each note's change when you finish it, and the director keeps, undoes or sends it.
+- Edit files with the Edit and Write tools (not shell commands), so Ballast knows which files are this note's change.
+- Reply in two or three short sentences: what you changed and what to look for. If they need to replay from a point to see it, say how. If you need the director to decide something, ask one short question and change nothing yet.
 - Notes come with what they had selected, where the camera was, and the frame they were looking at (a .jpg; open it with Read when the note is about what's on screen).
 ${about}
+${TRIGGERS}
+
 ## Blocks Ballast reads (optional, at the end of a reply; Ballast removes them before showing it)
-\`\`\`ballast-moment
-{"start": "?play&at=reveal", "pos": {"x": 0, "y": 0, "z": 0}}
+\`\`\`ballast-note
+{"status": "question"}
 \`\`\`
-sets this moment's start point (added to the page's address to start a few seconds before it) and where it is.
+when you've asked the director something and the note isn't finished ("done" is assumed when you changed files).
+\`\`\`ballast-moment
+{"start": "?play&at=reveal", "pos": {"x": 0, "y": 0, "z": 0}, "debug": "rubble-collapse"}
+\`\`\`
+sets this moment's start point (added to the page's address to start a few seconds before it), where it is, and the name of its debug trigger.
 \`\`\`ballast-lens
 {"pattern": "water|bottle", "watch": [{"label": "Hydration", "expr": "window.__l01.hydration.value", "unit": "%", "min": 0, "max": 100}], "tunables": [{"file": "src/survival/hydration.js", "name": "HYDRATION"}]}
 \`\`\`
@@ -463,15 +526,17 @@ ${d.page ? `\nThe page the director has open: ${d.page}` : ''}`;
 
 function applyBlocks(game, s, text) {
   const out = [];
-  const re = /```ballast-(moment|lens)\s*\n([\s\S]*?)```/g;
+  const re = /```ballast-(moment|lens|note)\s*\n([\s\S]*?)```/g;
   let m;
   while ((m = re.exec(text))) {
     let j;
     try { j = JSON.parse(m[2]); } catch { out.push(`(A ballast-${m[1]} block couldn't be read.)`); continue; }
+    if (m[1] === 'note') { out.noteStatus = j.status; continue; }
     if (m[1] === 'moment' && s.kind === 'moment') {
       const patch = {};
       if (j.start !== undefined) patch.start = j.start;
       if (j.pos) patch.pos = j.pos;
+      if (j.debug !== undefined) patch.debug = j.debug;
       try { moments.update(game.id, s.refId, patch); out.push(`Moment updated: ${Object.keys(patch).join(', ')}.`); } catch (err) { out.push(err.message); }
     } else if (m[1] === 'lens' && s.kind === 'system') {
       const patch = {};
@@ -481,30 +546,53 @@ function applyBlocks(game, s, text) {
       try { updateSystem(game.id, s.refId, patch); out.push(`Lens updated: ${Object.keys(patch).map((k) => (k === 'mods' ? 'tunables' : k)).join(', ')}.`); } catch (err) { out.push(err.message); }
     }
   }
-  return { text: text.replace(re, '').trim(), applied: out };
+  return { text: text.replace(re, '').trim(), applied: [...out], noteStatus: out.noteStatus };
 }
 
-export async function note(gameId, sid, { text = '', pick = null, camera = null, frame = null, errors = [] } = {}) {
+// A note to an agent: run now, or queued behind the note it's on (same session, one turn at a time).
+export async function note(gameId, sid, body = {}) {
   const game = getGame(gameId);
   const d = D(game);
   const s = must(d.sessions.find((x) => x.id === sid && !x.closed), 'Unknown agent', 404);
-  must(String(text).trim(), 'Write (or say) a note first.');
-  must(s.status !== 'working', `${s.title}'s agent is still on the last note. Wait for it, or stop it.`);
+  must(String(body.text || '').trim(), 'Write (or say) a note first.');
   must(wtReady(game), 'Start the game in the Direct tab first: the agent works in its folder.');
-  const acct = must(s.accountId && db.accounts.find((a) => a.id === s.accountId && a.loggedIn && !(a.limitedUntil > Date.now())) || pickAccount(), 'No logged-in account has usage free right now.');
-  s.accountId = acct.id; s.account = acct.name;
-  const t = { id: uid('dt'), note: String(text).trim().slice(0, 8000), at: Date.now(), pick: pick ? { name: pick.name, uuid: pick.uuid, pos: pick.pos, point: pick.point } : null, camera: camera ? { mode: camera.mode, pos: camera.pos, yaw: camera.yaw, pitch: camera.pitch, top: camera.top } : null, files: [], tools: 0 };
+  const input = { ...body, text: String(body.text).trim().slice(0, 8000), frameFile: saveFrame(game, s, body.frame) };
+  delete input.frame;
+  if (s.status === 'working') {
+    must(body.noteId, `${s.title}'s agent is still on the last note. Wait for it, or stop it.`);
+    (s.queue ||= []).push(input);
+    save(); changed();
+    return { sid: s.id, queued: s.queue.length };
+  }
+  return turn(game, s, input);
+}
+
+function saveFrame(game, s, frame) {
+  const m = /^data:image\/(jpeg|png);base64,(.+)$/.exec(String(frame || ''));
+  if (!m) return null;
   const dir = filesDir(game.id, s.id);
   fs.mkdirSync(dir, { recursive: true });
-  const m = /^data:image\/(jpeg|png);base64,(.+)$/.exec(String(frame || ''));
-  if (m) { t.frame = `${t.id}.${m[1] === 'png' ? 'png' : 'jpg'}`; fs.writeFileSync(path.join(dir, t.frame), Buffer.from(m[2], 'base64')); }
+  const name = `${uid('fr')}.${m[1] === 'png' ? 'png' : 'jpg'}`;
+  fs.writeFileSync(path.join(dir, name), Buffer.from(m[2], 'base64'));
+  return name;
+}
+
+function turn(game, s, input) {
+  const { text, pick = null, camera = null, errors = [], ui = null, sounds = [], noteId = null, extra = '', frameFile = null } = input;
+  const acct = must(s.accountId && db.accounts.find((a) => a.id === s.accountId && a.loggedIn && !(a.limitedUntil > Date.now())) || pickAccount(), 'No logged-in account has usage free right now.');
+  s.accountId = acct.id; s.account = acct.name;
+  const t = { id: uid('dt'), note: text, at: Date.now(), noteId, pick: pick ? { name: pick.name, uuid: pick.uuid, pos: pick.center || pick.pos, point: pick.point } : ui ? { name: `UI: ${ui.text || ui.selector}`.slice(0, 120) } : null, camera: camera ? { mode: camera.mode, pos: camera.pos, yaw: camera.yaw, pitch: camera.pitch, top: camera.top } : null, files: [], tools: 0, frame: frameFile || undefined };
+  const dir = filesDir(game.id, s.id);
+  fs.mkdirSync(dir, { recursive: true });
   s.turns.push(t);
   s.status = 'working';
+  const n = noteId && D(game).notes.find((x) => x.id === noteId);
+  if (n) { n.status = 'working'; n.sid = s.id; }
   save(); changed();
   const sys = path.join(dir, 'system.md');
   fs.writeFileSync(sys, systemPrompt(game, s));
-  const errs = (Array.isArray(errors) ? errors : []).slice(-5).map((e) => `- ${clip(e, 300)}`).join('\n');
-  const prompt = `${t.note}\n\n${where(pick, camera)}${t.frame ? `\nThe frame they were looking at: ${path.join(dir, t.frame)}` : ''}${errs ? `\nErrors the game reported recently:\n${errs}` : ''}`;
+  const errs = (Array.isArray(errors) ? errors : []).slice(-5).map((e) => `- ${clip(typeof e === 'string' ? e : e?.message, 300)}`).join('\n');
+  const prompt = `${n && s.kind !== 'note' ? `[Note ${n.num}, about ${n.kind}] ` : ''}${t.note}\n\n${where(pick, camera, { ui, sounds })}${extra ? `\n${extra}` : ''}${t.frame ? `\nThe frame they were looking at: ${path.join(dir, t.frame)}` : ''}${errs ? `\nErrors the game reported recently:\n${errs}` : ''}`;
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--permission-mode', game.permissionMode || 'bypassPermissions', '--append-system-prompt-file', sys, '--add-dir', dir, '--model', s.model];
   if (s.sessionId) args.push('--resume', s.sessionId);
@@ -547,15 +635,164 @@ export async function note(gameId, sid, { text = '', pick = null, camera = null,
     }
     const raw = (result?.result || live).trim();
     if (!raw || result?.is_error) t.error = clip(result?.result || res.stderr || `claude exited with ${res.code}`, 400);
-    const { text: reply, applied } = applyBlocks(game, s, raw);
+    const { text: reply, applied, noteStatus } = applyBlocks(game, s, raw);
     t.reply = reply.slice(0, 6000);
     if (applied.length) t.applied = applied;
+    if (noteStatus) t.noteStatus = noteStatus;
     if (!result && /No conversation found|session.*not found/i.test(res.stderr || '')) s.sessionId = null; // start afresh next time
     s.status = t.error ? 'error' : 'idle';
     save(); changed();
     emit(true);
+    noteAfter(game, s, t).finally(() => next(game, s));
   });
   return { sid: s.id, turnId: t.id };
+}
+
+// The next queued note for this agent, if any.
+function next(game, s) {
+  if (s.status === 'working' || !s.queue?.length || s.closed) return;
+  const input = s.queue.shift();
+  try { turn(game, s, input); }
+  catch (err) {
+    const n = D(game).notes.find((x) => x.id === input.noteId);
+    if (n) { n.status = 'failed'; n.thread.push({ from: 'ballast', text: err.message, at: Date.now() }); }
+    save(); changed();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Notes: left in the level while playing, each with a thread, committed one by one as they're done.
+
+const NOTE_COLORS = { gameplay: '#7dff8a', moment: '#ff5577', art: '#c08bff', audio: '#33ddff', ui: '#ffcc33', systems: '#ff8a5c', general: '#dddddd' };
+const point = (v) => (v && ['x', 'y', 'z'].every((k) => Number.isFinite(+v[k])) ? { x: +(+v.x).toFixed(3), y: +(+v.y).toFixed(3), z: +(+v.z).toFixed(3) } : null);
+const small = (o, n = 4000) => { try { const j = JSON.stringify(o ?? null); return j.length <= n ? JSON.parse(j) : null; } catch { return null; } };
+
+export function addNote(gameId, body = {}) {
+  const game = getGame(gameId);
+  const d = D(game);
+  const text = String(body.text || '').trim().slice(0, 8000);
+  must(text, 'Write (or say) a note first.');
+  must(wtReady(game), 'Start the game in the Direct tab first: agents work in its folder.');
+  const kind = NOTE_KINDS[body.kind] ? body.kind : 'general';
+  const pick = small(body.pick), ui = small(body.ui), camera = small(body.camera), sounds = Array.isArray(body.sounds) ? body.sounds.slice(0, 20) : [];
+  // Where its pin goes: the point clicked, the thing's centre, or (for UI and sound) where the player stood.
+  const pos = point(pick?.point) || point(pick?.center) || point(camera?.player) || point(camera?.pos);
+  let momentId = body.momentId || null;
+  if (body.makeMoment) {
+    must(moments.enabled(game), 'Moments are off for this game (Settings → Advanced pipeline).');
+    const title = clip(body.makeMoment.title || text.split(/[.!?\n]/)[0], 100);
+    const m = moments.add(game.id, { title, text, where: pick?.name || (ui ? `UI: ${ui.text || ui.selector}` : ''), pos, view: camera?.mode && camera.mode !== 'play' ? camera : null, page: d.page, anchor: pick?.name || '', status: 'building' });
+    momentId = m.id;
+  }
+  const n = {
+    id: uid('dn'), num: d.notes.reduce((x, y) => Math.max(x, y.num || 0), 0) + 1, kind: momentId ? 'moment' : kind, text, page: d.page, pos,
+    view: camera ? { mode: camera.mode, pos: camera.pos, yaw: camera.yaw, pitch: camera.pitch, top: camera.top } : null,
+    about: pick?.name ? pick.name : ui ? `UI: ${ui.text || ui.selector}`.slice(0, 120) : sounds.length ? `Sound: ${sounds[0].file}` : '',
+    anchor: pick?.uuid ? { uuid: pick.uuid, name: pick.name } : null, ui: ui ? { selector: ui.selector, text: ui.text } : null,
+    momentId, systemId: body.systemId || null, status: 'queued', thread: [{ from: 'director', text, at: Date.now() }], commits: [], createdAt: Date.now(),
+  };
+  d.notes.push(n);
+  const s = momentId ? openSession(game.id, { kind: 'moment', refId: momentId })
+    : n.systemId ? openSession(game.id, { kind: 'system', refId: n.systemId })
+    : openSession(game.id, { kind: 'note', refId: n.id });
+  n.sid = s.id;
+  save(); changed();
+  const extra = body.makeMoment ? `The director just made this a moment in the catalog: "${moments.line((game.moments || []).find((x) => x.id === momentId))}". Work out what the thing they clicked does over time (its states: a before and an after, such as intact → collapsed), make the moment land the way the note says, register a debug trigger with a reset for it, and give its name (and a start point if the game can start a few seconds before it) in a ballast-moment block.` : '';
+  note(game.id, s.id, { text, pick, ui, camera, frame: body.frame, errors: body.errors, sounds, noteId: n.id, extra }).catch((err) => {
+    n.status = 'failed'; n.thread.push({ from: 'ballast', text: err.message, at: Date.now() }); save(); changed();
+  });
+  return n;
+}
+
+export async function replyNote(gameId, nid, { text = '', frame = null, camera = null, pick = null, ui = null } = {}) {
+  const game = getGame(gameId);
+  const n = must(D(game).notes.find((x) => x.id === nid), 'Unknown note', 404);
+  text = String(text || '').trim().slice(0, 8000);
+  must(text, 'Write a reply first.');
+  let s = D(game).sessions.find((x) => x.id === n.sid && !x.closed);
+  if (!s) { s = openSession(game.id, n.momentId ? { kind: 'moment', refId: n.momentId } : n.systemId ? { kind: 'system', refId: n.systemId } : { kind: 'note', refId: n.id }); n.sid = s.id; }
+  n.thread.push({ from: 'director', text, at: Date.now() });
+  n.status = 'queued';
+  n.doneAt = null;
+  save(); changed();
+  await note(game.id, s.id, { text, frame, camera, pick, ui, noteId: n.id }).catch((err) => { n.status = 'failed'; n.thread.push({ from: 'ballast', text: err.message, at: Date.now() }); save(); changed(); });
+  return n;
+}
+
+export function closeNote(gameId, nid) {
+  const game = getGame(gameId);
+  const n = must(D(game).notes.find((x) => x.id === nid), 'Unknown note', 404);
+  const s = D(game).sessions.find((x) => x.id === n.sid);
+  if (s && s.kind === 'note') { if (s.status === 'working') stopSession(game.id, s.id); s.closed = Date.now(); }
+  else if (s) s.queue = (s.queue || []).filter((q) => q.noteId !== n.id);
+  n.status = n.commits.length ? 'done' : 'closed';
+  n.closedAt = Date.now();
+  save(); changed();
+  return n;
+}
+
+export function removeNote(gameId, nid) {
+  const game = getGame(gameId);
+  const d = D(game);
+  const n = must(d.notes.find((x) => x.id === nid), 'Unknown note', 404);
+  if (['working', 'queued'].includes(n.status)) closeNote(gameId, nid);
+  d.notes = d.notes.filter((x) => x.id !== nid);
+  save(); changed();
+  return { ok: true };
+}
+
+// Takes a note's change back out: its commits reverted, newest first.
+export async function undoNote(gameId, nid) {
+  const game = getGame(gameId);
+  const n = must(D(game).notes.find((x) => x.id === nid), 'Unknown note', 404);
+  must(n.commits.length, 'This note changed nothing to undo.');
+  must(!['working', 'queued'].includes(n.status), 'Its agent is still working on it: stop it first.');
+  await commitLock(game, async () => {
+    for (const c of [...n.commits].reverse()) {
+      try { await git.git(worktree(game), ['revert', '--no-edit', c.sha]); }
+      catch (err) { await git.git(worktree(game), ['revert', '--abort']).catch(() => {}); throw Object.assign(new Error(`Couldn't undo ${c.sha.slice(0, 7)}: a later change touches the same lines. (${clip(err.message, 160)})`), { status: 409 }); }
+    }
+  });
+  n.thread.push({ from: 'ballast', text: `Undone: ${n.commits.map((c) => c.sha.slice(0, 7)).join(', ')} reverted.`, at: Date.now() });
+  n.commits = []; n.status = 'undone';
+  save(); changed();
+  return n;
+}
+
+// Commits in the worktree, one at a time (several agents finish notes at once).
+const locks = new Map();
+function commitLock(game, fn) {
+  const prev = locks.get(game.id) || Promise.resolve();
+  const run = prev.then(fn, fn);
+  locks.set(game.id, run.catch(() => {}));
+  return run;
+}
+
+// After an agent's turn on a note: its reply goes on the thread, and the files it changed are committed
+// as the note's change (only those files, so other agents' work in progress stays out of it).
+async function noteAfter(game, s, t) {
+  const n = t.noteId && D(game).notes.find((x) => x.id === t.noteId);
+  if (!n) return;
+  n.thread.push({ from: 'agent', text: t.error ? `(${t.error})${t.reply ? `\n\n${t.reply}` : ''}` : t.reply || '(no reply)', at: Date.now(), turnId: t.id, files: t.files, tokens: t.tokens, cost: t.cost });
+  if (n.status === 'closed') { save(); changed(); return; }
+  const proj = wtProject(game);
+  const files = (t.files || []).filter((f) => f && !f.startsWith('..') && !path.isAbsolute(f) && !f.startsWith(BRIDGE_DIR) && fs.existsSync(path.join(proj, f)));
+  let sha = null;
+  if (files.length && !t.error) {
+    try {
+      sha = await commitLock(game, async () => {
+        await git.git(proj, ['add', '-A', '--', ...files]);
+        const staged = await git.git(proj, ['diff', '--cached', '--name-only', '--', ...files]).catch(() => '');
+        if (!staged.trim()) return null;
+        await git.git(proj, ['commit', '-q', '-m', `Direct note ${n.num} (${n.kind}): ${clip(n.thread.filter((m) => m.from === 'director').at(-1)?.text, 60)}\n\n${clip(t.reply, 600)}\n\nLeft by the director while playing, in Ballast's Direct tab.`, '--', ...files]);
+        return git.head(worktree(game));
+      });
+    } catch (err) { n.thread.push({ from: 'ballast', text: `Couldn't commit the change: ${clip(err.message, 200)}`, at: Date.now() }); }
+  }
+  if (sha) { n.commits.push({ sha, files, at: Date.now() }); t.kept = true; }
+  n.status = t.error ? 'failed' : t.noteStatus === 'question' ? 'reply' : sha ? 'done' : 'reply';
+  if (n.status === 'done') n.doneAt = Date.now();
+  save(); changed();
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -671,8 +908,15 @@ export async function init() {
       const ours = await fetch(`http://127.0.0.1:${st.port}/${BRIDGE_DIR}/director-bridge.js`).then((r) => r.ok, () => false);
       if (ours) { try { process.kill(st.pid); } catch { /* gone */ } }
     }
-    game.direct.stage = { state: 'off' };
-    for (const s of game.direct.sessions || []) if (s.status === 'working') { s.status = 'idle'; const t = s.turns.at(-1); if (t && !t.done) { t.done = Date.now(); t.error = 'Ballast restarted during this note.'; } }
+    const wanted = !!st.wanted;
+    game.direct.stage = { state: 'off', wanted };
+    for (const s of game.direct.sessions || []) {
+      if (s.status === 'working') { s.status = 'idle'; const t = s.turns.at(-1); if (t && !t.done) { t.done = Date.now(); t.error = 'Ballast restarted during this note.'; } }
+      s.queue = [];
+    }
+    for (const n of game.direct.notes || []) if (['working', 'queued'].includes(n.status)) { n.status = 'failed'; n.thread.push({ from: 'ballast', text: 'Ballast restarted before this was finished. Reply to carry on.', at: Date.now() }); }
+    // Keep the game warm: a dev server that was running before the restart starts again.
+    if (wanted && enabled(game)) setTimeout(() => start(game.id).catch(() => {}), 4000);
   }
   save();
   const bye = () => { for (const [, st] of stages) claude.killTree(st.proc); for (const [, c] of running) claude.killTree(c); };

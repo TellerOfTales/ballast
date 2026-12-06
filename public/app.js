@@ -6392,10 +6392,17 @@ function openTab(tab) {
 // over postMessage. The frame is never rebuilt by a state refresh: only the bar and side panel are.
 
 const DX = { gameId: null, status: null, spend: null, src: '', origin: '', ready: false, waiting: false, info: null, cam: null, pick: null, outline: null,
-  marks: [], tun: {}, tunList: null, tunSearch: '', series: {}, errors: [], caps: new Map(), side: 'moments', focus: null, live: {}, mode: 'play',
-  fog: true, worklight: false, gameUi: false, cut: 2.2, sig: '', afterReady: null, hello: 0, flash: '', mic: null, sysForm: false };
+  marks: [], tun: {}, tunList: null, tunSearch: '', series: {}, errors: [], caps: new Map(), side: 'notes', focus: null, live: {}, mode: 'play',
+  fog: true, worklight: false, gameUi: false, cut: 2.2, sig: '', afterReady: null, hello: 0, flash: '', mic: null, sysForm: false,
+  noting: false, noteFrame: null, noteSounds: [], noteKind: '', makeMoment: false, openNote: null, triggers: [], showDone: false, notesSig: '', autoStarted: null };
 const dxGame = () => (S.gameId === DX.gameId ? game() : null);
-const dxD = (g) => g?.direct || { page: '', systems: [], sessions: [], stage: { state: 'off' } };
+const dxD = (g) => { const d = g?.direct || { page: '', systems: [], sessions: [], stage: { state: 'off' } }; d.notes ||= []; return d; };
+// Notes: what they're about, and where each stands (label, pill class, pin colour).
+const DX_NOTE_KINDS = [['gameplay', 'Gameplay'], ['moment', 'Moment'], ['art', 'Art'], ['audio', 'Audio'], ['ui', 'UI'], ['systems', 'Systems'], ['general', 'Other']];
+const DX_NOTE_COLOR = { gameplay: '#7dff8a', moment: '#ff5577', art: '#c08bff', audio: '#33ddff', ui: '#ffcc33', systems: '#ff8a5c', general: '#dddddd' };
+const DX_NOTE_ST = { queued: ['waiting', '', '#aab0bb'], working: ['working', 'warn', '#ffcc33'], reply: ['needs you', 'info', '#33ddff'], failed: ['failed', 'error', '#ff5f5f'], done: ['done', 'success', '#7dff8a'], closed: ['closed', '', '#888888'], undone: ['undone', '', '#888888'] };
+const dxNoteOpen = (n) => !['done', 'closed', 'undone'].includes(n.status);
+const dxNoteAt = (n) => Math.max(n.createdAt || 0, ...(n.thread || []).map((m) => m.at || 0));
 const dxNum = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0));
 const dxMoney = (c) => `$${(c || 0).toFixed(c >= 10 ? 0 : 2)}`;
 const dxV = (p) => (p ? `${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}` : '');
@@ -6412,9 +6419,9 @@ function directShell() {
     <div class="dx-note">
       <div class="dx-to" id="dx-to"></div>
       <div class="dx-note-row">
-        <textarea id="dx-text" rows="2" placeholder="Say what you want to see: “let the bulb flicker twice, then go out as it turns”…  (Enter sends, Shift+Enter for a new line)"></textarea>
+        <textarea id="dx-text" rows="2" placeholder="Press \` in the game to freeze it and click what this is about, then say what you want: “this pile of rubble should collapse as I pass”…  (Enter leaves the note, Esc goes back to the game)"></textarea>
         <button class="small" id="dx-mic" title="Talk instead of typing (speech recognition in this browser)">🎙</button>
-        <button class="primary small" id="dx-send">Send</button>
+        <button class="primary small" id="dx-send">Leave note</button>
       </div>
     </div>
   </div>`;
@@ -6422,14 +6429,26 @@ function directShell() {
 
 async function mountDirect() {
   const g = game();
-  if (DX.gameId !== g.id) Object.assign(DX, { gameId: g.id, status: null, spend: null, src: '', ready: false, info: null, cam: null, pick: null, outline: null, marks: [], tun: {}, tunList: null, series: {}, errors: [], focus: null, live: {}, mode: 'play', sig: '' });
+  if (DX.gameId !== g.id) Object.assign(DX, { gameId: g.id, status: null, spend: null, src: '', ready: false, info: null, cam: null, pick: null, outline: null, marks: [], tun: {}, tunList: null, series: {}, errors: [], focus: null, live: {}, mode: 'play', sig: '', openNote: null, triggers: [], notesSig: '' });
   else DX.src = ''; // the frame is new: load the game again
   DX.ready = false;
+  Object.assign(DX, { noting: false, noteFrame: null, noteSounds: [], noteKind: '', makeMoment: false });
   $('#dx-send').onclick = () => dxSendNote();
-  $('#dx-text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); dxSendNote(); } };
+  $('#dx-text').onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); dxSendNote(); }
+    else if (e.key === 'Escape' && DX.noting) { e.preventDefault(); dxNoteMode(false); $('#dx-frame')?.focus(); }
+  };
+  let kindT = 0;
+  $('#dx-text').oninput = () => { if (!DX.noteKind) { clearTimeout(kindT); kindT = setTimeout(() => { const gg = dxGame(); if (gg) dxTo(gg); }, 250); } };
   $('#dx-mic').onclick = () => dxMic();
   renderDirect();
   await dxRefresh();
+  // Straight into the game: the dev server starts when the tab opens (unless the director stopped it).
+  const d = dxD(g);
+  if (advOn(g, 'direct') && DX.status?.support?.ok && ['off', 'error'].includes(d.stage.state) && d.stage.wanted !== false && DX.autoStarted !== g.id) {
+    DX.autoStarted = g.id;
+    DX_ACTIONS['dx-start']().catch(() => {});
+  }
 }
 
 async function dxRefresh() {
@@ -6458,6 +6477,9 @@ function renderDirect(force = false) {
   // Refresh the status (pages, changes, spend) when the server or an agent's turn has moved on.
   const sig = `${d.stage.state}|${d.sessions.map((s) => `${s.status}${s.turns.length}`).join(',')}|${d.keptAt || ''}|${d.sentAt || ''}`;
   if (sig !== DX.sig) { const first = !DX.sig; DX.sig = sig; if (!first && !force) { dxRefresh(); } }
+  // Notes moved on (left, working, done): their pins in the level follow.
+  const nsig = `${d.page}|${DX.showDone}|${d.notes.map((n) => `${n.id}${n.status}`).join(',')}`;
+  if (nsig !== DX.notesSig && DX.ready) { DX.notesSig = nsig; dxSync(g); }
   dxBar(g);
   dxStage(g);
   if (!$('#dx-side').contains(document.activeElement) || force) dxSide(g);
@@ -6484,6 +6506,7 @@ function dxBar(g) {
     <label class="dx-check" title="An even light over everything, to see dark corners while directing"><input type="checkbox" id="dx-work"${DX.worklight ? ' checked' : ''}> Work light</label>
     <label class="dx-check" title="The game's own menus, story cards and HUD over the scene, while flying or from above"><input type="checkbox" id="dx-ui"${DX.gameUi ? ' checked' : ''}> Game UI</label>
     ${DX.mode === 'top' ? `<label class="dx-check" title="From above, everything higher than this is cut away (ceilings)">Cut <input type="number" id="dx-cut" value="${DX.cut ?? ''}" step="0.25" style="width:58px"> m</label>` : ''}
+    <button class="small${DX.noting ? ' active' : ''}" data-act="dx-note" title="Leave a note: the game freezes and lets go of the mouse; click what it's about (or press \` in the game)">✎ Note <kbd>\`</kbd></button>
     <button class="small" data-act="dx-reload" title="Load the page again">Reload</button>
     <span class="dx-flash" id="dx-flash">${esc(DX.flash)}</span>
     <span style="flex:1"></span>
@@ -6564,6 +6587,9 @@ function dxSync(g = dxGame()) {
     dxPost('watch', { list: sys.watch.map((w) => ({ id: w.id, expr: w.expr })) });
     dxPost('tunables', { mods: [...new Map(sys.mods.map((m) => [m.file, { path: `/${m.file}`, names: sys.mods.filter((x) => x.file === m.file).map((x) => x.name) }])).values()] });
   } else if (DX.focus?.kind !== 'system') dxPost('highlight', { pattern: '' });
+  const d = dxD(g), here = (d.page || '').split('?')[0];
+  const notes = d.notes.filter((n) => n.pos && (!n.page || n.page.split('?')[0] === here) && (DX.showDone || dxNoteOpen(n)));
+  dxPost('notes', { list: notes.map((n) => { const st = DX_NOTE_ST[n.status] || [n.status, '', '#888']; return { id: n.id, pos: n.pos, label: `✎${n.num} ${st[0]}`, color: st[2] }; }) });
 }
 
 window.addEventListener('message', (e) => {
@@ -6573,7 +6599,7 @@ window.addEventListener('message', (e) => {
   switch (m.type) {
     case 'boot': if (m.waiting) { DX.waiting = true; if (g) dxStage(g); } else if (!DX.ready) dxHello(); break;
     case 'ready':
-      DX.ready = true; DX.waiting = false; DX.info = m;
+      DX.ready = true; DX.waiting = false; DX.info = m; DX.triggers = m.triggers || []; DX.notesSig = ''; DX.noting = false;
       dxPost('view', { mode: DX.mode, fog: DX.fog, worklight: DX.worklight, gameUi: DX.gameUi, cut: DX.cut, ...(DX.view || {}) });
       dxSync(g);
       if (DX.side === 'scene') dxPost('outline', { filter: DX.outlineFilter || '' });
@@ -6582,7 +6608,20 @@ window.addEventListener('message', (e) => {
       if (g) { dxStage(g); dxSide(g); }
       break;
     case 'camera': DX.cam = m; DX.mode = m.mode; DX.view = { mode: m.mode, pos: m.pos, yaw: m.yaw, pitch: m.pitch, top: m.top }; dxCamLine(); break;
-    case 'pick': DX.pick = m.none ? null : m; if (g) { if (DX.side !== 'moments' && DX.side !== 'systems') DX.side = 'scene'; dxSide(g, true); dxTo(g); } break;
+    case 'pick':
+      DX.pick = m.none ? null : m.ui ? { ...m, name: `UI “${(m.ui.text || m.ui.selector).slice(0, 60)}”` } : m;
+      if (g) { if (!DX.noting && !['moments', 'systems', 'notes'].includes(DX.side)) DX.side = 'scene'; dxSide(g, true); dxTo(g); }
+      if (DX.noting) setTimeout(() => $('#dx-text')?.focus(), 20);
+      break;
+    case 'noting':
+      if (m.on) { Object.assign(DX, { noting: true, noteFrame: m.frame || null, noteSounds: m.sounds || [], pick: null }); if (m.triggers) DX.triggers = m.triggers; setTimeout(() => $('#dx-text')?.focus(), 30); }
+      else Object.assign(DX, { noting: false, noteFrame: null, noteSounds: [] });
+      if (g) { dxBar(g); dxTo(g); }
+      break;
+    case 'notepin': DX.side = 'notes'; DX.openNote = m.id; if (g) { dxSide(g, true); dxReply(g); } break;
+    case 'triggers': DX.triggers = m.list || []; if (g && ['notes', 'moments', 'scene'].includes(DX.side)) dxSide(g); break;
+    case 'triggered': toast(m.ok ? `${m.action === 'reset' ? 'Reset' : 'Set off'}: ${m.name}` : m.error, !m.ok); break;
+    case 'sounds': DX.noteSounds = m.list || []; break;
     case 'pin': DX.focus = { kind: 'moment', id: m.id }; DX.side = 'moments'; if (g) { dxSide(g, true); dxTo(g); dxReply(g); } break;
     case 'outline': DX.outline = m; if (g && DX.side === 'scene') dxSide(g, true); break;
     case 'highlighted': DX.marks = m.items || []; if (g && DX.side === 'systems') dxSide(g, true); break;
@@ -6624,12 +6663,61 @@ function dxSide(g, force = false) {
   const side = $('#dx-side');
   if (!side || (!force && side.contains(document.activeElement))) return;
   const d = dxD(g);
-  const tabs = [['moments', 'Moments', (g.moments || []).length], ['systems', 'Systems', d.systems.length], ['scene', 'Scene', ''], ['agents', 'Agents', d.sessions.filter((s) => !s.closed && s.status === 'working').length || '']];
-  const body = { moments: dxMoments, systems: dxSystems, scene: dxScene, agents: dxAgents }[DX.side](g);
+  const tabs = [['notes', 'Notes', d.notes.filter(dxNoteOpen).length || ''], ['moments', 'Moments', (g.moments || []).length], ['systems', 'Systems', d.systems.length], ['scene', 'Scene', ''], ['agents', 'Agents', d.sessions.filter((s) => !s.closed && s.status === 'working').length || '']];
+  const body = { notes: dxNotes, moments: dxMoments, systems: dxSystems, scene: dxScene, agents: dxAgents }[DX.side](g);
   side.innerHTML = `<div class="dx-tabs">${tabs.map(([k, l, n]) => `<button class="${DX.side === k ? 'active' : ''}" data-act="dx-side" data-side="${k}">${l}${n ? ` <span class="count">${n}</span>` : ''}</button>`).join('')}</div><div class="dx-cam hint" id="dx-cam"></div><div class="dx-body">${body}</div>`;
   dxCamLine();
   dxBind(g);
   dxWatchDraw();
+}
+
+// ---- Notes: left in the level while playing; each a thread; done notes leave the level --------------
+
+function dxNotes(g) {
+  const all = dxD(g).notes;
+  const open = all.filter(dxNoteOpen).sort((a, b) => dxNoteAt(b) - dxNoteAt(a));
+  const past = all.filter((n) => !dxNoteOpen(n)).sort((a, b) => dxNoteAt(b) - dxNoteAt(a));
+  const row = (n) => {
+    const st = DX_NOTE_ST[n.status] || [n.status, '', '#888'];
+    return `<div class="dx-item${DX.openNote === n.id ? ' open' : ''}">
+      <div class="dx-row" data-act="dx-note-open" data-id="${n.id}"><span class="dot" style="background:${DX_NOTE_COLOR[n.kind] || '#888'}" title="${esc(n.kind)}"></span><b>${n.num}</b> <span class="dx-note-text">${esc(n.text.slice(0, 90))}</span> <span class="pill ${st[1]}">${st[0]}</span></div>
+      ${DX.openNote === n.id ? dxNoteDetail(g, n) : ''}
+    </div>`;
+  };
+  return `<p class="hint">Press <kbd>\`</kbd> in the game (or ✎ Note): it freezes and lets go of the mouse. Click what the note is about (a thing, a prop in hand, a piece of UI) and say it. Each note's change is committed when its agent finishes, and its pin leaves the level.</p>
+    ${open.map(row).join('') || '<p class="hint">No open notes.</p>'}
+    ${past.length ? `<div class="dx-row hint" data-act="dx-show-done">${DX.showDone ? '▾' : '▸'} Done and closed (${past.length})${DX.showDone ? ' · their pins are shown' : ''}</div>${DX.showDone ? past.slice(0, 80).map(row).join('') : ''}` : ''}`;
+}
+
+// The debug triggers that belong to a note, a moment or a selected thing.
+function dxTriggersFor(g, { momentId = null, names = [] } = {}) {
+  const m = momentId && (g.moments || []).find((x) => x.id === momentId);
+  const want = new Set(names.filter(Boolean));
+  return DX.triggers.filter((t) => (m?.debug && t.name === m.debug) || (t.object && want.has(t.object)));
+}
+const dxTriggerBtns = (list) => list.map((t) => `<button class="small" data-act="dx-trigger" data-name="${esc(t.name)}" title="Set it off in the running game">▶ ${esc(t.label)}</button>${t.reset ? `<button class="small" data-act="dx-trigger" data-name="${esc(t.name)}" data-action="reset" title="Put it back the way it was">↺</button>` : ''}`).join('');
+
+function dxNoteDetail(g, n) {
+  const s = dxD(g).sessions.find((x) => x.id === n.sid);
+  const t = s?.turns.filter((x) => x.noteId === n.id).at(-1);
+  const who = { director: 'You', agent: 'Agent', ballast: 'Ballast' };
+  const trig = dxTriggersFor(g, { momentId: n.momentId, names: [n.anchor?.name] });
+  const m = n.momentId && (g.moments || []).find((x) => x.id === n.momentId);
+  return `<div class="dx-detail">
+    <div class="hint">${esc((DX_NOTE_KINDS.find(([k]) => k === n.kind) || [, n.kind])[1])}${n.about ? ` · about ${esc(n.about)}` : ''}${m ? ` · moment M${m.num} ${esc(m.title)}` : ''} · ${ago(n.createdAt)}${s ? ` · ${esc(s.model)}${s.account ? `, ${esc(s.account)}` : ''}` : ''}</div>
+    <div class="dx-thread">${n.thread.map((x) => `<div class="dx-msg-${x.from}"><span class="hint">${who[x.from] || x.from} · ${new Date(x.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${x.tokens ? ` · ${dxNum(x.tokens)} tokens · ${dxMoney(x.cost)}` : ''}</span><div>${esc(x.text)}</div>${x.files?.length ? `<div class="hint">Changed: ${x.files.map(esc).join(', ')}</div>` : ''}</div>`).join('')}
+      ${n.status === 'working' ? `<div class="dx-msg-agent"><span class="hint">Agent · working${t?.tools ? ` (${t.tools} step${t.tools === 1 ? '' : 's'})` : ''}…</span><div>${esc((DX.live[t?.id] || '').slice(-600))}</div></div>` : n.status === 'queued' ? '<div class="hint">Waiting for its agent to finish the note before it.</div>' : ''}
+    </div>
+    ${n.commits?.length ? `<div class="hint">Committed on ballast/direct: ${n.commits.map((c) => esc(c.sha.slice(0, 7))).join(', ')}</div>` : ''}
+    <div class="dx-btns">
+      ${n.pos || n.view ? `<button class="small" data-act="dx-note-goto" data-id="${n.id}">Go to</button>` : ''}
+      ${dxTriggerBtns(trig)}
+      ${n.commits?.length && !['working', 'queued'].includes(n.status) ? `<button class="small" data-act="dx-note-undo" data-id="${n.id}" title="Revert its commits">Undo its change</button>` : ''}
+      ${dxNoteOpen(n) ? `<button class="small" data-act="dx-note-close" data-id="${n.id}">${n.status === 'working' ? 'Stop and close' : 'Close'}</button>` : ''}
+      <button class="small" data-act="dx-note-delete" data-id="${n.id}">Delete</button>
+    </div>
+    <form class="dx-inline dx-noteform" data-id="${n.id}"><textarea name="text" rows="2" placeholder="Reply: “more”, “not quite: …”, “yes, do that”"></textarea><button class="small primary">Reply</button></form>
+  </div>`;
 }
 
 const dxAgentOf = (g, kind, id) => dxD(g).sessions.find((s) => s.kind === kind && (s.refId || null) === (id || null) && !s.closed);
@@ -6660,6 +6748,7 @@ function dxMoments(g) {
             <button class="small" data-act="dx-place" data-id="${m.id}" data-at="player"${DX.cam?.player ? '' : ' disabled'}>Place at player</button>
             <button class="small" data-act="dx-place" data-id="${m.id}" data-at="view"${DX.cam ? '' : ' disabled'} title="Save the camera you have now as this moment's shot">Save view</button>
           </div>
+          <div class="dx-btns">${dxTriggerBtns(dxTriggersFor(g, { momentId: m.id, names: [m.anchor] })) || `<span class="hint">${m.debug ? `Its trigger "${esc(m.debug)}" isn't in the running game.` : 'No trigger yet: its agent adds one so you can set it off here.'}</span>`}</div>
           <label class="field"><span>Start point</span><input data-mfield="start" data-id="${m.id}" value="${esc(m.start || '')}" placeholder="e.g. ?play&at=reveal (its agent can add one)"></label>
           <label class="field"><span>Order in the level</span><input type="number" data-mfield="order" data-id="${m.id}" value="${m.order ?? ''}" placeholder="${m.num}" style="width:80px"></label>
           <div class="dx-btns">${ag ? `<button class="small" data-act="dx-agent" data-id="${ag.id}">Its agent's notes</button>` : `<button class="small primary" data-act="dx-focus-note">Give it a note</button>`}</div>
@@ -6725,12 +6814,16 @@ function dxSystemDetail(g, s, ag) {
 
 function dxScene(g) {
   const p = DX.pick;
-  const sel = p ? `<div class="card dx-sel"><b>${esc(p.name)}</b> <span class="hint">${esc(p.otype || '')}</span>
+  const ptrig = p && !p.ui ? dxTriggersFor(g, { names: [p.name, ...(p.path || []).map((x) => x.name)] }) : [];
+  const sel = p?.ui ? `<div class="card dx-sel"><b>${esc(p.name)}</b> <span class="hint">page UI</span><div class="hint">${esc(p.ui.selector)}</div>
+      <div class="dx-btns"><button class="small" data-act="dx-scene-note">Note about this</button></div></div>`
+    : p ? `<div class="card dx-sel"><b>${esc(p.name)}</b> <span class="hint">${esc(p.otype || '')}${p.scene ? ' · drawn over the level (in hand?)' : ''}</span>
       <div class="hint">${(p.path || []).map((x) => `<a href="#" data-act="dx-select" data-uuid="${x.uuid}">${esc(x.name)}</a>`).join(' › ')}</div>
       <div class="hint">At ${dxV(p.center || p.pos)}${p.size ? ` · size ${dxV(p.size)}` : ''}${p.mesh ? ` · mesh ${esc(p.mesh)}` : ''}</div>
-      <div class="dx-btns"><button class="small" data-act="dx-focus-sel">Focus (F)</button><button class="small" data-act="dx-scene-note">Note about this</button></div></div>` : '<p class="hint">Click anything in Fly or Top to select it.</p>';
+      <div class="dx-btns"><button class="small" data-act="dx-focus-sel">Focus (F)</button><button class="small" data-act="dx-scene-note">Note about this</button><button class="small" data-act="dx-moment-from-sel" title="Make a moment of it: its agent works out its states (before and after), makes it land, and adds a trigger to set it off here">Make it a moment</button>${dxTriggerBtns(ptrig)}</div></div>` : '<p class="hint">Click anything in Fly or Top to select it, or press <kbd>`</kbd> while playing and click.</p>';
+  const trigs = DX.triggers.length ? `<h4>Triggers in the game</h4><div class="dx-btns">${dxTriggerBtns(DX.triggers)}</div>` : '';
   const nodes = DX.outline?.nodes || [];
-  return `${sel}<input id="dx-outline-q" placeholder="Find in the scene by name…" value="${esc(DX.outlineFilter || '')}">
+  return `${sel}${trigs}<input id="dx-outline-q" placeholder="Find in the scene by name…" value="${esc(DX.outlineFilter || '')}">
     <div class="hint">${DX.outline ? `${nodes.length} named of ${DX.outline.total} objects` : ''}</div>
     <div class="dx-outline">${nodes.slice(0, 800).map((n) => `<a href="#" class="${p?.uuid === n.u ? 'sel' : ''}${n.v ? '' : ' off'}" style="padding-left:${6 + Math.min(n.d, 8) * 12}px" data-act="dx-select" data-uuid="${n.u}" title="${esc(n.t)}${n.k ? ` · ${n.k} children` : ''}">${esc(n.n)}</a>`).join('')}</div>`;
 }
@@ -6770,20 +6863,61 @@ function dxTarget(g) {
   return { kind: 'scene', refId: null, label: 'the scene' };
 }
 
+// What a note is about, guessed from what was clicked and what's written (the director can pick).
+function dxKind(g) {
+  if (DX.makeMoment) return 'moment';
+  if (DX.noteKind) return DX.noteKind;
+  if (DX.focus?.kind === 'moment') return 'moment';
+  if (DX.focus?.kind === 'system') return 'systems';
+  if (DX.pick?.ui) return 'ui';
+  const t = ($('#dx-text')?.value || '').toLowerCase();
+  if (/\b(sound|audio|music|noise|hear|loud|quiet|volume|sfx|ambien|footstep|echo|voice)/.test(t)) return 'audio';
+  if (/\b(menu|hud|button|font|prompt|subtitle|caption|crosshair|on screen)/.test(t)) return 'ui';
+  if (/\b(drain|rate|spawn|resource|thirst|hunger|health|progression|balance|economy|how many|how much)/.test(t)) return 'systems';
+  if (/\b(colou?r|texture|material|looks?|shadow|art|model|shape|silhouette|palette|bright|dull)/.test(t)) return 'art';
+  return 'gameplay';
+}
+
 function dxTo(g) {
   const el = $('#dx-to');
   if (!el) return;
-  const t = dxTarget(g), ag = dxAgentOf(g, t.kind, t.refId);
-  el.innerHTML = `To <b>${esc(t.label)}</b>'s agent${ag ? ` <span class="hint">(${esc(ag.model)}, ${ag.turns.length} note${ag.turns.length === 1 ? '' : 's'} so far)</span>` : ' <span class="hint">(starts with this note)</span>'}${DX.pick ? ` · about <b>${esc(DX.pick.name)}</b>` : ''} <span class="hint">· the frame you see goes with it</span>${t.kind !== 'scene' ? ' <a href="#" class="hint" data-act="dx-unfocus">to the scene instead</a>' : ''}`;
+  const t = dxTarget(g), p = DX.pick, kind = dxKind(g);
+  const about = p ? p.name : DX.noteSounds.length && kind === 'audio' ? `the sound ${DX.noteSounds[0].file.split('/').pop()}` : 'what you see';
+  el.innerHTML = `${DX.noting ? '<b class="dx-noting">✎ Game paused</b> click what it\'s about · ' : ''}New note about <b>${esc(about)}</b>${DX.makeMoment ? ' → <b>a new moment</b>' : t.kind !== 'scene' ? ` → ${esc(t.label)}'s agent <a href="#" class="hint" data-act="dx-unfocus">(not this)</a>` : ''}
+    <span class="dx-kinds">${DX_NOTE_KINDS.map(([k, l]) => `<button class="dx-chip${kind === k ? ' on' : ''}" data-act="dx-kind" data-kind="${k}" style="--c:${DX_NOTE_COLOR[k]}">${l}</button>`).join('')}</span>
+    <label class="dx-check"><input type="checkbox" id="dx-mkmoment"${DX.makeMoment ? ' checked' : ''}> Make it a moment</label>
+    ${DX.noting && DX.noteSounds.length ? `<div class="hint">Playing now: ${DX.noteSounds.slice(0, 6).map((x) => `${esc(x.file.split('/').pop())}${x.loop ? ' (loop)' : ''}`).join(', ')}</div>` : ''}`;
+  $('#dx-mkmoment').onchange = (e) => { DX.makeMoment = e.target.checked; dxTo(g); };
 }
 
+// The latest note in progress (or just answered), under the stage.
 function dxReply(g) {
   const el = $('#dx-reply');
   if (!el) return;
-  const t = dxTarget(g), ag = dxAgentOf(g, t.kind, t.refId), turn = ag?.turns.at(-1);
-  if (!turn) { el.innerHTML = ''; el.style.display = 'none'; return; }
+  const notes = dxD(g).notes.slice().sort((a, b) => dxNoteAt(b) - dxNoteAt(a));
+  const n = notes.find((x) => ['working', 'queued'].includes(x.status)) || notes.find((x) => Date.now() - dxNoteAt(x) < 15 * 60e3 && x.status !== 'closed');
+  if (!n || (DX.side === 'notes' && DX.openNote === n.id)) { el.innerHTML = ''; el.style.display = 'none'; return; }
+  const s = dxD(g).sessions.find((x) => x.id === n.sid), t = s?.turns.filter((x) => x.noteId === n.id).at(-1);
+  const last = n.thread.filter((x) => x.from !== 'director').at(-1), st = DX_NOTE_ST[n.status] || [n.status, ''];
   el.style.display = '';
-  el.innerHTML = dxTurn(g, ag, turn);
+  el.innerHTML = `<div class="dx-turn"><div class="dx-q"><a href="#" data-act="dx-note-open" data-id="${n.id}">Note ${n.num}</a> <span class="pill ${st[1]}">${st[0]}</span> ${esc(n.thread.filter((x) => x.from === 'director').at(-1)?.text.slice(0, 140) || '')}</div>
+    <div class="dx-a">${n.status === 'working' ? `<span class="hint">Working${t?.tools ? ` (${t.tools} step${t.tools === 1 ? '' : 's'})` : ''}…</span> ${esc((DX.live[t?.id] || '').slice(-500))}` : esc(last?.text || '')}</div>
+    ${t?.files?.length ? `<div class="hint">${n.status === 'done' ? 'Committed' : 'Changing'}: ${t.files.map(esc).join(', ')}</div>` : ''}</div>`;
+}
+
+// The note key works with Ballast's page focused too (after leaving a note, say), not only the game.
+document.addEventListener('keydown', (e) => {
+  if (!DX.ready || !$('#dx-frame') || e.repeat || e.target.matches?.('input, textarea, select, [contenteditable="true"]')) return;
+  if (e.code === 'Backquote' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); dxNoteMode(!DX.noting); if (!DX.noting) $('#dx-frame')?.focus(); }
+  else if (e.key === 'Escape' && DX.noting) { e.preventDefault(); dxNoteMode(false); $('#dx-frame')?.focus(); }
+});
+
+function dxNoteMode(on) {
+  DX.noting = on;
+  if (!dxPost('note', { on })) DX.noting = false;
+  if (!on) { DX.noteFrame = null; DX.noteSounds = []; }
+  const g = dxGame();
+  if (g) { dxBar(g); dxTo(g); }
 }
 
 function dxBind(g) {
@@ -6822,6 +6956,17 @@ function dxBind(g) {
     dxSide(g, true);
     const n = $('#dx-tunsearch'); n.focus(); n.setSelectionRange(pos, pos);
   };
+  for (const f of $$('.dx-noteform')) {
+    const send = async () => {
+      const text = f.text.value.trim();
+      if (!text) return;
+      f.querySelector('button').disabled = true;
+      try { await api('POST', `/api/games/${g.id}/direct/notes/${f.dataset.id}/reply`, { text, camera: DX.cam }); f.text.value = ''; } catch (err) { fail(err); }
+      f.querySelector('button').disabled = false;
+    };
+    f.onsubmit = (e) => { e.preventDefault(); send(); };
+    f.text.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+  }
   const oq = $('#dx-outline-q');
   if (oq) oq.onchange = () => { DX.outlineFilter = oq.value.trim(); dxPost('outline', { filter: DX.outlineFilter }); };
 }
@@ -6859,16 +7004,25 @@ async function dxSendNote() {
   const ta = $('#dx-text');
   const text = ta.value.trim();
   if (!g || !text) return;
-  const t = dxTarget(g);
   const btn = $('#dx-send');
   btn.disabled = true;
   try {
-    const s = await api('POST', `/api/games/${g.id}/direct/sessions`, { kind: t.kind, refId: t.refId });
-    const frame = await dxCapture();
-    await api('POST', `/api/games/${g.id}/direct/sessions/${s.id}/note`, { text, pick: DX.pick, camera: DX.cam, frame, errors: DX.errors.slice(-5).map((e) => `${e.message}${e.where ? ` (${e.where})` : ''}`) });
+    const frame = DX.noteFrame || await dxCapture();
+    const p = DX.pick, f = DX.focus;
+    const n = await api('POST', `/api/games/${g.id}/direct/notes`, {
+      text, kind: dxKind(g), pick: p && !p.ui ? p : null, ui: p?.ui || null, camera: DX.cam, frame, sounds: DX.noteSounds,
+      errors: DX.errors.slice(-5).map((e) => `${e.message}${e.where ? ` (${e.where})` : ''}`),
+      momentId: f?.kind === 'moment' && !DX.makeMoment ? f.id : null, systemId: f?.kind === 'system' ? f.id : null,
+      makeMoment: DX.makeMoment ? { title: text.split(/[.!?\n]/)[0].slice(0, 100) } : null,
+    });
     ta.value = '';
     if (DX.mic) dxMic();
-    toast(`Sent to ${t.label}'s agent`);
+    const wasMoment = DX.makeMoment;
+    Object.assign(DX, { makeMoment: false, noteKind: '', side: 'notes', openNote: null });
+    if (DX.noting) dxNoteMode(false);
+    $('#dx-frame')?.focus();
+    toast(`Note ${n.num} left${wasMoment ? ' and made a moment' : ''}: its agent is on it`);
+    renderDirect(true);
   } catch (err) { fail(err); }
   btn.disabled = false;
 }
@@ -6904,6 +7058,21 @@ const DX_ACTIONS = {
   'dx-start': async () => { const g = dxGame(); toast('Starting the game…'); try { await api('POST', `/api/games/${g.id}/direct/start`); } finally { dxRefresh(); } },
   'dx-stop': async () => { const g = dxGame(); await api('POST', `/api/games/${g.id}/direct/stop`); dxRefresh(); },
   'dx-mode': (d) => dxSetMode(d.mode),
+  'dx-note': () => { if (!DX.ready) return toast('The game is still loading.', true); dxNoteMode(!DX.noting); if (DX.noting) $('#dx-frame')?.focus(); },
+  'dx-kind': (d) => { DX.noteKind = DX.noteKind === d.kind ? '' : d.kind; if (d.kind !== 'moment') DX.makeMoment = false; const g = dxGame(); dxTo(g); $('#dx-text')?.focus(); },
+  'dx-moment-from-sel': () => { DX.makeMoment = true; const g = dxGame(); dxTo(g); const ta = $('#dx-text'); ta.focus(); if (!ta.value) ta.placeholder = 'What should happen with it, and what should the player feel? e.g. “It collapses as I pass, a beat after the light flickers”'; },
+  'dx-note-open': (d) => { const g = dxGame(); DX.side = 'notes'; DX.openNote = DX.openNote === d.id ? null : d.id; dxSide(g, true); dxReply(g); },
+  'dx-show-done': () => { DX.showDone = !DX.showDone; const g = dxGame(); dxSide(g, true); renderDirect(); },
+  'dx-note-goto': (d) => {
+    const n = dxD(dxGame()).notes.find((x) => x.id === d.id);
+    if (!n) return;
+    if (n.view?.mode && n.view.mode !== 'play') dxPost('view', n.view);
+    else if (n.pos) { if (DX.mode === 'play') dxSetMode('fly'); dxPost('look', { at: n.pos, dist: 5 }); }
+  },
+  'dx-note-close': (d) => api('POST', `/api/games/${S.gameId}/direct/notes/${d.id}/close`),
+  'dx-note-undo': (d) => confirmModal('Undo this note’s change?', 'Its commits on ballast/direct are reverted (a new commit that takes them back out), and the game reloads without it.', 'Undo', async () => { await api('POST', `/api/games/${S.gameId}/direct/notes/${d.id}/undo`); toast('Undone'); dxRefresh(); }),
+  'dx-note-delete': (d) => confirmModal('Delete this note?', 'The note and its thread go. Any change it made stays (use Undo its change first to take that out).', 'Delete', async () => { await api('DELETE', `/api/games/${S.gameId}/direct/notes/${d.id}`); DX.openNote = null; }),
+  'dx-trigger': (d) => dxPost('trigger', { name: d.name, action: d.action || 'run' }),
   'dx-reload': () => { DX.ready = false; if (!dxPost('reload', {}, true)) { DX.src = ''; } renderDirect(); },
   'dx-hide-over': () => { $('#dx-over').style.display = 'none'; },
   'dx-errors': () => modal({ title: 'Errors the game reported', wide: true, body: `<div class="dx-errlist">${DX.errors.slice().reverse().map((e) => `<div><span class="hint">${new Date(e.at).toLocaleTimeString()}${e.build ? ' · build' : ''}</span> ${esc(e.message)} <span class="hint">${esc(e.where)}</span></div>`).join('')}</div><p class="hint">The last few go with your next note, so its agent sees them.</p>`, actions: [{ label: 'Close' }, { label: 'Clear', onClick: () => { DX.errors = []; renderDirect(); } }] }),

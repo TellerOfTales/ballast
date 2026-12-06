@@ -1349,3 +1349,19 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .dx-note-row textarea { flex: 1; resize: vertical; min-height: 38px; }
 .dx-errlist div { font-size: 12.5px; padding: 3px 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 900px) { .dx-main { flex-direction: column; } .dx-side { width: auto; max-height: 45vh; border-left: 0; border-top: 1px solid var(--line); } .dx-stage { min-height: 50vh; } }
+
+/* Direct tab: notes left in the level */
+.dx-kinds { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 0 6px; vertical-align: middle; }
+.dx-chip { font-size: 11.5px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); cursor: pointer; }
+.dx-chip:hover { color: var(--text); }
+.dx-chip.on { color: #111; background: var(--c); border-color: var(--c); }
+.dx-noting { color: #ffcc33; }
+.dx-note-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dx-thread { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.dx-thread > div { padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; font-size: 13px; }
+.dx-thread > div > div { margin-top: 2px; }
+.dx-msg-director { background: rgba(255, 204, 51, 0.08); border-left: 3px solid #ffcc33; }
+.dx-msg-agent { background: rgba(90, 169, 255, 0.08); border-left: 3px solid #5aa9ff; }
+.dx-msg-ballast { background: rgba(160, 167, 180, 0.08); border-left: 3px solid var(--line-2); }
+.dx-noteform textarea { flex: 1; resize: vertical; }
+.dx-bar kbd, .dx-side kbd { font: 11px ui-monospace, monospace; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 3px; }

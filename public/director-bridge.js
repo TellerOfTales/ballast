@@ -8,7 +8,12 @@
 //   live      tunables (exported constant objects, read and set in the running game), watches (values
 //             sampled twice a second), captures, errors, hot reloads
 // It talks to the Ballast page framing it with postMessage, and only takes commands from that parent.
-// A game can help with an optional window.__ballast = { player, teleport(pos), startPoints } object.
+//   notes     note mode (a key or Ballast's button): the game freezes (time, frames, sound) and lets go of
+//             the mouse; click anything (a thing in the level, a prop in hand, a piece of UI) to say what the
+//             note is about. Notes show as pins in the level until their change is in.
+//   triggers  window.__ballast.triggers = { name: { label, object, run(), reset() } }: moments the director
+//             can set off on demand (a collapse, a scare, a quick-time event) without replaying the level
+// A game can help with an optional window.__ballast = { player, teleport(pos), startPoints, triggers } object.
 const seen = window.__ballastSeen || [];
 let THREE = null;
 const S = {
@@ -16,7 +21,12 @@ const S = {
   yaw: 0, pitch: 0, topView: null, speed: 6, keys: new Set(), drag: null, fog: true, worklight: false, workLight: null, gameUi: false,
   cut: 2.2, clip: null, sel: null, selBox: null, overlay: null, pins: null, marks: null, markItems: [], captures: [],
   watches: [], watchTimer: 0, mods: new Map(), counts: new Map(), lastPick: 0, camSent: 0, errors: 0,
+  noting: false, noteKey: 'Backquote', freeze: true, noteCapture: false, lockEl: null, ownUnlock: false, notePins: null, noteList: [],
+  hover: null, picked: null, trigKey: '',
 };
+const TIME = window.__ballastTime || null;   // the head script's clock control (frozen while noting)
+const realRaf = TIME?.raf || window.requestAnimationFrame.bind(window);
+const sceneCams = new Map(); // every scene being rendered -> the camera it was last drawn with
 const rendered = new Map(); // scene -> renders in the current second
 
 // ---------------------------------------------------------------------------------------------------
@@ -65,7 +75,7 @@ function wrap(r) {
   r.__ballast = true;
   const render = r.render.bind(r);
   r.render = (scene, camera) => {
-    if (scene?.isScene) rendered.set(scene, (rendered.get(scene) || 0) + 1);
+    if (scene?.isScene) { rendered.set(scene, (rendered.get(scene) || 0) + 1); if (camera) sceneCams.set(scene, camera); }
     if (!S.scene && scene?.isScene && scene.children.length > 2) choose();
     if (scene && scene === S.scene) return renderMain(r, render, scene, camera);
     render(scene, camera);
@@ -100,7 +110,7 @@ function renderMain(r, render, scene, camera) {
   } catch (err) { oops('camera', err); cam = camera; scene.fog = fog; r.clippingPlanes = planes; }
   try { render(scene, cam); } finally { scene.fog = fog; r.clippingPlanes = planes; }
   // The overlays: their own scene, drawn over the main one with the same camera (into the same target).
-  if (S.overlay && (S.mode !== 'play' || S.markItems.length || S.sel)) {
+  if (S.overlay && (S.mode !== 'play' || S.markItems.length || S.sel || S.pins?.children.length || S.notePins?.children.length)) {
     const clear = r.autoClear;
     try { scale(cam); r.autoClear = false; render(S.overlay, cam); } catch (err) { oops('overlay', err); } finally { r.autoClear = clear; }
   }
@@ -116,10 +126,12 @@ function oops(where, err) {
   post('error', { message: `Ballast bridge (${where}): ${err?.message || err}`, where: String(err?.stack || '').split('\n')[1]?.trim() || '' });
 }
 
+const snap = (canvas) => { try { return canvas.toDataURL('image/jpeg', 0.88); } catch { return null; } };
 // Captures are taken right after a render to the screen (so the drawing buffer is still there).
 function after(r) {
-  if (!S.captures.length || (r.getRenderTarget?.() ?? null) !== null) return;
+  if ((!S.captures.length && !S.noteCapture) || (r.getRenderTarget?.() ?? null) !== null) return;
   const canvas = r.domElement;
+  if (S.noteCapture) { S.noteCapture = false; noteFrozen(snap(canvas)); }
   for (const id of S.captures.splice(0)) {
     try { post('capture', { id, data: canvas.toDataURL('image/jpeg', 0.88), w: canvas.width, h: canvas.height }); }
     catch (err) { post('capture', { id, error: err.message }); }
@@ -132,7 +144,7 @@ function announce() {
   post('ready', {
     three: THREE?.REVISION || null, title: document.title, page: location.pathname + location.search,
     player: !!player(), globals: Object.keys(window).filter((k) => /^__[a-z]/i.test(k) && typeof window[k] === 'object' && window[k]).slice(0, 20),
-    startPoints: window.__ballast?.startPoints || null, objects: count(S.scene),
+    startPoints: window.__ballast?.startPoints || null, objects: count(S.scene), triggers: triggerList(), clock: !!TIME,
   });
   sendCamera(true);
 }
@@ -150,12 +162,13 @@ function setupOverlay() {
   const T = THREE;
   S.overlay = new T.Scene();
   S.overlay.name = 'ballast:overlay';
-  S.pins = new T.Group(); S.marks = new T.Group();
-  S.overlay.add(S.pins, S.marks);
+  S.pins = new T.Group(); S.marks = new T.Group(); S.notePins = new T.Group();
+  S.overlay.add(S.pins, S.marks, S.notePins);
   S.clip = new T.Plane(new T.Vector3(0, -1, 0), S.cut);
   if (!S.workLight) { S.workLight = new T.AmbientLight(0xffffff, 0); S.workLight.name = 'ballast:work-light'; S.scene.add(S.workLight); }
   if (S.pinList) CMD.markers({ list: S.pinList });
   if (S.markSpec) CMD.highlight(S.markSpec);
+  if (S.noteList.length) CMD.notes({ list: S.noteList });
 }
 
 function label(text, color = '#ffffff') {
@@ -198,7 +211,7 @@ function clearGroup(g) {
 function scale(cam) {
   const T = THREE, p = new T.Vector3();
   const unit = (o) => (cam.isOrthographicCamera ? (cam.top - cam.bottom) / cam.zoom / 26 : o.getWorldPosition(p).distanceTo(cam.position) * Math.tan((cam.fov * Math.PI) / 360) / 13);
-  for (const g of [S.pins, S.marks]) for (const it of g.children) for (const o of it.children) if (o.isSprite) { const u = unit(o); o.scale.set(u * o.userData.aspect, u, 1); }
+  for (const g of [S.pins, S.marks, S.notePins]) for (const it of g.children) for (const o of it.children) if (o.isSprite) { const u = unit(o); o.scale.set(u * o.userData.aspect, u, 1); }
   if (S.sel && S.selBox) { S.selBox.box.setFromObject(S.sel); }
 }
 
@@ -274,9 +287,9 @@ function tick(now) {
     }
   }
   if (now - S.camSent > 250) sendCamera();
-  requestAnimationFrame(tick);
+  realRaf(tick);
 }
-requestAnimationFrame(tick);
+realRaf(tick);
 
 function sendCamera(force = false) {
   if (!S.parent || !THREE) return;
@@ -302,10 +315,12 @@ function player() {
 // ---------------------------------------------------------------------------------------------------
 // Input while directing: the game doesn't see it (capture phase, stopped), and pointer lock is let go.
 
-const directing = () => S.mode !== 'play';
+const directing = () => S.mode !== 'play' || S.noting;
 const stop = (e) => { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); };
 for (const t of ['keydown', 'keyup']) {
   window.addEventListener(t, (e) => {
+    if (t === 'keydown' && e.code === S.noteKey && !e.repeat && !isTyping(e)) { stop(e); return CMD.note({ on: !S.noting, from: 'key' }); }
+    if (t === 'keydown' && e.code === 'Escape' && S.noting) { stop(e); return CMD.note({ on: false, from: 'key' }); }
     if (!directing()) return;
     stop(e);
     if (t === 'keydown') S.keys.add(e.code); else S.keys.delete(e.code);
@@ -314,6 +329,9 @@ for (const t of ['keydown', 'keyup']) {
   }, true);
 }
 window.addEventListener('blur', () => S.keys.clear());
+const isTyping = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') || e.target?.isContentEditable;
+// Letting go of the mouse for a note isn't the player pausing: the game doesn't hear about it.
+document.addEventListener('pointerlockchange', (e) => { if (S.ownUnlock && !document.pointerLockElement) { S.ownUnlock = false; e.stopImmediatePropagation(); } }, true);
 // (pointerup is stopped by the pick handler below: a listener here would stop it before it ran.)
 for (const t of ['mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'touchstart', 'touchmove', 'touchend']) window.addEventListener(t, (e) => { if (directing()) stop(e); }, true);
 window.addEventListener('pointerdown', (e) => {
@@ -325,10 +343,12 @@ window.addEventListener('pointermove', (e) => {
   if (!directing()) return;
   stop(e);
   const d = S.drag;
+  if (S.noting && !d) return hoverAt(e.clientX, e.clientY);
   if (!d) return;
   const dx = e.clientX - d.x, dy = e.clientY - d.y;
   d.x = e.clientX; d.y = e.clientY;
   if (Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) > 4) d.moved = true;
+  if (S.noting && S.mode === 'play') return;
   if (S.mode === 'fly') {
     S.yaw -= dx * 0.004; S.pitch = Math.max(-1.55, Math.min(1.55, S.pitch - dy * 0.004));
   } else if (S.mode === 'top' && S.topView) {
@@ -362,27 +382,181 @@ function namedPath(o) {
 }
 function entity(o) { for (let x = o; x && x !== S.scene; x = x.parent) if (x.name) return x; return o; }
 
-function pickAt(cx, cy, add = false) {
-  if (!THREE || !S.scene) return;
+// What's under a point on screen: a pin, a piece of the game's page UI, or a thing in a scene (the main
+// one, or another scene drawn over it, such as a prop held in hand).
+function hitAt(cx, cy) {
+  const ui = S.mode === 'play' ? uiAt(cx, cy) : null;
+  if (ui) return { ui };
+  if (!THREE || !S.scene) return null;
   const T = THREE, cam = activeCam(), canvas = S.renderer.domElement, r = canvas.getBoundingClientRect();
   const ndc = new T.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
   const ray = new T.Raycaster();
   ray.setFromCamera(ndc, cam);
   // Pins and markers first: they are what the director placed or asked to see.
-  const over = ray.intersectObjects([S.pins, S.marks], true).find((h) => h.object.isSprite || h.object.isMesh);
+  const over = ray.intersectObjects([S.pins, S.marks, S.notePins].filter(Boolean), true).find((h) => h.object.isSprite || h.object.isMesh);
   if (over) {
-    let it = over.object; while (it.parent && it.parent !== S.pins && it.parent !== S.marks) it = it.parent;
-    if (it.userData.pin) return post('pin', { id: it.userData.pin });
-    if (it.userData.uuid) return CMD.select({ uuid: it.userData.uuid, report: true });
+    let it = over.object; while (it.parent && ![S.pins, S.marks, S.notePins].includes(it.parent)) it = it.parent;
+    if (it.userData.note) return { note: it.userData.note };
+    if (it.userData.pin) return { pin: it.userData.pin };
+    if (it.userData.uuid) return { uuid: it.userData.uuid };
   }
-  const hits = ray.intersectObject(S.scene, true).filter((h) => (h.object.isMesh || h.object.isInstancedMesh) && shown(h.object)
-    && !(S.mode === 'top' && S.cut != null && h.point.y > S.cut + 0.01));
-  const h = hits[0];
-  if (!h) { post('pick', { none: true }); return; }
-  const ent = entity(h.object);
-  select(ent);
-  post('pick', { point: vec(h.point), normal: vec(h.face?.normal), add, ...describe(ent), mesh: h.object.name || h.object.type, path: namedPath(h.object) });
+  const meshHit = (h) => (h.object.isMesh || h.object.isInstancedMesh || h.object.isSkinnedMesh) && shown(h.object) && !String(h.object.name).startsWith('ballast:');
+  let best = ray.intersectObject(S.scene, true).find((h) => meshHit(h) && !(S.mode === 'top' && S.cut != null && h.point.y > S.cut + 0.01));
+  if (S.mode === 'play') {
+    for (const [sc, c] of sceneCams) {
+      if (sc === S.scene || sc === S.overlay || sc.children.length < 1 || !c) continue;
+      const rr = new T.Raycaster(); rr.setFromCamera(ndc, c);
+      const h = rr.intersectObject(sc, true).find(meshHit);
+      if (h && (!best || h.distance < best.distance)) { best = h; best.otherScene = sc.name || 'a second scene'; }
+    }
+  }
+  return best ? { hit: best } : null;
 }
+
+function pickAt(cx, cy, add = false) {
+  const got = hitAt(cx, cy);
+  if (!got) { S.picked = null; drawRects(); post('pick', { none: true }); return; }
+  if (got.note) return post('notepin', { id: got.note });
+  if (got.pin) return post('pin', { id: got.pin });
+  if (got.uuid) { S.picked = { obj: byUuid(got.uuid) }; drawRects(); return CMD.select({ uuid: got.uuid, report: true }); }
+  if (got.ui) { S.picked = { el: got.ui }; select(null); drawRects(); return post('pick', { ui: describeEl(got.ui), add }); }
+  const h = got.hit, ent = entity(h.object);
+  select(ent);
+  S.picked = { obj: ent }; drawRects();
+  post('pick', { point: vec(h.point), normal: vec(h.face?.normal), add, ...describe(ent), mesh: h.object.name || h.object.type, path: namedPath(h.object), scene: h.otherScene || null });
+}
+
+// The game's page UI under a point: the first element there that shows something (text, an image, a
+// control, a coloured box), unless that's the game's canvas.
+function uiAt(cx, cy) {
+  const canvas = S.renderer?.domElement;
+  for (const el of document.elementsFromPoint(cx, cy)) {
+    if (el === canvas) return null;
+    if (el.closest?.('[data-ballast]') || el === document.body || el === document.documentElement) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || +cs.opacity === 0) continue;
+    const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    const painted = (cs.backgroundColor && !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor)) || cs.backgroundImage !== 'none' || parseFloat(cs.borderTopWidth) > 0;
+    if (own || painted || /^(IMG|BUTTON|INPUT|SELECT|TEXTAREA|SVG|VIDEO|CANVAS|A|LABEL)$/i.test(el.tagName)) return el;
+  }
+  return null;
+}
+function cssPath(el) {
+  const parts = [];
+  for (let x = el; x && x.nodeType === 1 && x !== document.body && parts.length < 5; x = x.parentElement) {
+    if (x.id) { parts.unshift(`#${x.id}`); break; }
+    const cls = [...x.classList].slice(0, 2).map((c) => `.${c}`).join('');
+    const sib = x.parentElement ? [...x.parentElement.children].filter((c) => c.tagName === x.tagName) : [];
+    parts.unshift(`${x.tagName.toLowerCase()}${cls}${sib.length > 1 ? `:nth-of-type(${sib.indexOf(x) + 1})` : ''}`);
+  }
+  return parts.join(' > ');
+}
+function describeEl(el) {
+  const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+  return { tag: el.tagName.toLowerCase(), id: el.id || '', cls: String(el.className?.baseVal ?? el.className ?? '').slice(0, 120), selector: cssPath(el),
+    text: String(el.innerText || el.alt || el.value || el.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }, font: `${cs.fontSize} ${cs.fontFamily.split(',')[0]}`, color: cs.color, background: cs.backgroundColor };
+}
+
+// While noting the game is frozen (nothing is drawn), so what's under the mouse and what's picked are
+// outlined in the page itself: a box around the element, or around the thing's projected bounds.
+let hoverT = 0;
+function hoverAt(cx, cy) {
+  if (performance.now() - hoverT < 50) return;
+  hoverT = performance.now();
+  const got = hitAt(cx, cy);
+  S.hover = !got ? null : got.ui ? { el: got.ui } : got.hit ? { obj: entity(got.hit.object) } : got.uuid ? { obj: byUuid(got.uuid) } : null;
+  drawRects();
+}
+function screenRect(t) {
+  if (t?.el) { const r = t.el.getBoundingClientRect(); return r.width ? r : null; }
+  if (!t?.obj || !THREE) return null;
+  const T = THREE, box = new T.Box3().setFromObject(t.obj);
+  if (box.isEmpty()) return null;
+  const cam = activeCam(), cr = S.renderer.domElement.getBoundingClientRect();
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, front = false;
+  for (let i = 0; i < 8; i++) {
+    const p = new T.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).project(cam);
+    if (p.z < 1) front = true;
+    const sx = cr.left + ((p.x + 1) / 2) * cr.width, sy = cr.top + ((1 - p.y) / 2) * cr.height;
+    x0 = Math.min(x0, sx); y0 = Math.min(y0, sy); x1 = Math.max(x1, sx); y1 = Math.max(y1, sy);
+  }
+  if (!front) return null;
+  x0 = Math.max(cr.left, x0); y0 = Math.max(cr.top, y0); x1 = Math.min(cr.right, x1); y1 = Math.min(cr.bottom, y1);
+  return x1 > x0 && y1 > y0 ? { left: x0, top: y0, width: x1 - x0, height: y1 - y0 } : null;
+}
+const layer = (() => {
+  let root = null;
+  return () => {
+    if (root?.isConnected) return root;
+    root = document.createElement('div');
+    root.dataset.ballast = '1';
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;font:600 13px system-ui,sans-serif';
+    root.innerHTML = '<div class="b-hover" style="position:fixed;border:2px dashed #ffcc33;border-radius:3px;display:none"></div><div class="b-pick" style="position:fixed;border:2px solid #ffcc33;border-radius:3px;box-shadow:0 0 0 2000px rgba(0,0,0,.18);display:none"></div><div class="b-tag" style="position:fixed;background:#ffcc33;color:#111;padding:2px 7px;border-radius:3px;display:none;max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div class="b-bar" style="position:fixed;left:50%;top:10px;transform:translateX(-50%);background:rgba(12,14,18,.9);color:#ffcc33;padding:6px 12px;border-radius:6px;display:none"></div>';
+    document.documentElement.appendChild(root);
+    return root;
+  };
+})();
+function tagOf(t) {
+  if (t?.el) { const d = describeEl(t.el); return `UI · ${d.text ? `"${d.text.slice(0, 40)}"` : d.selector}`; }
+  if (t?.obj) return t.obj.name || `(${t.obj.type})`;
+  return '';
+}
+function drawRects() {
+  const root = layer(), q = (c) => root.querySelector(c);
+  const place = (el, r) => { if (!r) { el.style.display = 'none'; return; } Object.assign(el.style, { display: 'block', left: `${r.left - 3}px`, top: `${r.top - 3}px`, width: `${r.width + 6}px`, height: `${r.height + 6}px` }); };
+  const show = S.noting;
+  const hr = show && S.hover && !(S.picked && (S.hover.el === S.picked.el && S.hover.obj === S.picked.obj)) ? screenRect(S.hover) : null;
+  const pr = show && S.picked ? screenRect(S.picked) : null;
+  place(q('.b-hover'), hr); place(q('.b-pick'), pr);
+  const tag = q('.b-tag'), r = hr || pr, t = hr ? S.hover : S.picked;
+  if (r && t) { tag.textContent = tagOf(t); Object.assign(tag.style, { display: 'block', left: `${Math.max(4, r.left)}px`, top: `${r.top > 30 ? r.top - 26 : r.top + r.height + 6}px` }); } else tag.style.display = 'none';
+  const bar = q('.b-bar');
+  bar.style.display = show ? 'block' : 'none';
+  bar.textContent = S.noting ? `Note · ${TIME?.paused ? 'game paused' : 'game running'} · click what it's about · Esc to return` : '';
+  document.documentElement.style.cursor = show ? 'crosshair' : '';
+}
+
+// Entering a note: take the frame as it is, freeze the game, let go of the mouse. Leaving: the game
+// carries on (after a click, if it had the mouse, so it can take it back).
+function noteFrozen(frame) {
+  clearTimeout(S.noteWait);
+  if (!S.noting) return;
+  if (S.freeze) TIME?.pause();
+  drawRects();
+  post('noting', { on: true, frame, sounds: TIME?.sounds?.() || [], triggers: triggerList() });
+}
+function curtain(on) {
+  const root = layer();
+  let c = root.querySelector('.b-curtain');
+  if (!on) { c?.remove(); return; }
+  if (c) return;
+  c = document.createElement('div');
+  c.className = 'b-curtain';
+  c.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35);pointer-events:auto;cursor:pointer';
+  c.innerHTML = '<div style="background:#ffcc33;color:#111;padding:10px 16px;border-radius:6px">Note left · click to carry on playing</div>';
+  c.addEventListener('pointerdown', (e) => {
+    e.stopImmediatePropagation(); e.preventDefault();
+    const el = S.lockEl; S.lockEl = null;
+    curtain(false);
+    TIME?.resume();
+    try { el?.requestPointerLock?.(); } catch { /* the game will ask again */ }
+  }, true);
+  root.appendChild(c);
+}
+
+// The game's debug triggers (window.__ballast.triggers), reported when they change.
+function triggerList() {
+  const t = window.__ballast?.triggers;
+  if (!t || typeof t !== 'object') return [];
+  return Object.entries(t).filter(([, v]) => v && (typeof v === 'function' || typeof v.run === 'function')).slice(0, 60)
+    .map(([name, v]) => ({ name, label: String(v.label || name).slice(0, 80), object: v.object ? String(v.object).slice(0, 120) : '', reset: typeof v.reset === 'function' }));
+}
+setInterval(() => {
+  if (!S.parent) return;
+  const list = triggerList(), key = JSON.stringify(list);
+  if (key !== S.trigKey) { S.trigKey = key; post('triggers', { list }); }
+}, 1500);
 
 function describe(o) {
   const T = THREE, box = new T.Box3().setFromObject(o), c = box.getCenter(new T.Vector3()), s = box.getSize(new T.Vector3());
@@ -424,7 +598,7 @@ const CMD = {
     if (mode !== 'play') { try { document.exitPointerLock?.(); } catch { /* none */ } }
     if (mode === 'fly' && S.mode === 'play') S.fly = null;   // start the free camera where the game's camera is
     S.mode = mode; S.keys.clear();
-    uiShown();
+    uiShown(); drawRects();
     sendCamera(true);
   },
   view(v) {
@@ -579,7 +753,57 @@ const CMD = {
     o[keys.at(-1)] = value;
     post('set', { path, name, key, value });
   },
-  capture({ id }) { S.captures.push(id); },
+  capture({ id }) {
+    // Frozen: nothing is drawn, so the last frame is what's on the canvas.
+    if (TIME?.paused && S.renderer) { const data = snap(S.renderer.domElement); return post('capture', { id, data, w: S.renderer.domElement.width, h: S.renderer.domElement.height }); }
+    S.captures.push(id);
+  },
+  // Note mode on or off (from Ballast's button or the note key in the game).
+  note({ on, key, freeze, from = 'ballast' }) {
+    if (key) S.noteKey = key;
+    if (freeze !== undefined) S.freeze = !!freeze;
+    if (on === undefined) return;
+    if (on && !S.noting) {
+      S.noting = true; S.hover = null; S.picked = null; S.keys.clear();
+      S.lockEl = document.pointerLockElement || null;
+      if (S.lockEl) { S.ownUnlock = true; try { document.exitPointerLock(); } catch { S.ownUnlock = false; } }
+      // The frame as the director saw it, then freeze (or freeze now if the game isn't drawing).
+      S.noteCapture = !TIME?.paused;
+      S.noteWait = setTimeout(() => { S.noteCapture = false; noteFrozen(S.renderer ? snap(S.renderer.domElement) : null); }, 400);
+      if (!S.noteCapture) noteFrozen(S.renderer ? snap(S.renderer.domElement) : null);
+      drawRects();
+    } else if (!on && S.noting) {
+      S.noting = false; S.hover = null; S.noteCapture = false; clearTimeout(S.noteWait);
+      drawRects();
+      if (from === 'key') post('noting', { on: false });
+      if (S.lockEl && TIME?.paused) curtain(true);
+      else { S.lockEl = null; TIME?.resume(); }
+    }
+  },
+  // Notes left in the level: [{ id, pos, label, color, status }].
+  notes({ list = [] }) {
+    S.noteList = list;
+    if (!S.notePins) return;
+    clearGroup(S.notePins);
+    for (const n of list) {
+      if (!n.pos) continue;
+      const g = beacon(n.color || '#ffcc33', 1.4, 0.35);
+      const l = label(n.label || 'Note', n.color || '#ffcc33'); l.position.y = 1.65; g.add(l);
+      g.position.set(n.pos.x, n.pos.y || 0, n.pos.z);
+      g.userData.note = n.id;
+      S.notePins.add(g);
+    }
+  },
+  sounds() { post('sounds', { list: TIME?.sounds?.() || [] }); },
+  trigger({ name, action = 'run' }) {
+    const t = window.__ballast?.triggers?.[name];
+    if (!t) return post('triggered', { name, ok: false, error: `The game has no trigger "${name}" (yet).` });
+    try {
+      if (action === 'reset') { if (typeof t.reset !== 'function') throw new Error('It has no reset.'); t.reset(); }
+      else (typeof t === 'function' ? t : t.run).call(t);
+      post('triggered', { name, action, ok: true });
+    } catch (err) { post('triggered', { name, action, ok: false, error: err.message }); }
+  },
   teleport({ pos }) {
     if (typeof window.__ballast?.teleport === 'function') { window.__ballast.teleport(pos); return post('teleported', { pos }); }
     const p = player();

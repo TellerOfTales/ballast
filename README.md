@@ -227,7 +227,9 @@ A board can override the studio default. Images live in `concepts/<game>/<board>
 - **Selection:** click to select anything; there's also a searchable scene outline.
 - **Systems:** lenses such as "Thirst and water". Each marks its things in the level, samples watches (with rate and time-to-zero), and reads and sets the game's UPPER_CASE tunables live. **Keep** writes a value back to the source.
 - **Moments in space:** pins placed at a selection, at the player or as a saved shot, with **Go to** and **Replay**. A pacing strip shows the level's intensity curve.
-- **An agent per moment, system or scene:** a Claude Code session in the worktree. Each note carries the frame you see and what you clicked, edits hot-reload, and the agent replies briefly.
+- **Notes while playing:** press <kbd>`</kbd> and the game freezes (frames, clock and sound) and lets go of the mouse. Click a thing, a prop in hand or a piece of the UI, and say what you want; the kind (gameplay, moment, art, audio, UI, systems) is guessed. The note stays pinned in the level while its agent works, has a thread you can reply to, and is committed on its own when done (with **Undo**). Its pin then goes.
+- **Moments and triggers:** **Make it a moment** turns a clicked thing into a moment anchored there. Agents register debug triggers for timed things, so a collapse or a QTE can be set off and watched again with one click.
+- **An agent per moment, system or scene:** a Claude Code session in the worktree. Each note carries the frame you see, what you clicked and the sounds playing; edits hot-reload, and the agent replies briefly.
 - **The pass:** **Keep** (commit), **Discard**, **Send** (pushes a branch and files a merge ticket) and **Bring in latest**.
 - **Spend:** today's tokens and cost and the number of working agents stay in the bar.
 
@@ -777,6 +779,7 @@ direct/<game>/<s>/    Direct tab: the frames sent with each agent note
 | `src/worksplit.mjs` | work split with Jungle Studio per discipline, strict Jungle Engine mode and its PR file check, repo-wide maintenance tickets |
 | `src/loops.mjs` | Gameplay Loop tab: loop audit (six stage tests), where the work went, loop models and sliders, per-loop conversation, Lock In Changes |
 | `public/loopmath.js` | the formula engine for loop models (browser and server) |
+| `public/director-head.js` | first script in the game's dev-server pages: pauses the game's time (frames, clock, Web Audio, media) for note mode and tracks which sounds are playing |
 | `public/director-bridge.js` | injected into the game's dev-server pages: finds the three.js scene, the director's cameras, picking, markers, watches, live tunables, captures; talks to Ballast with `postMessage` |
 | `src/daily.mjs` | the daily update in each Feed, time away (welcome-back update), away work when a board runs low |
 | `src/away.mjs` | time away: which work needs the director, what agents are told |

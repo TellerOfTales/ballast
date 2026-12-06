@@ -54,6 +54,10 @@ function clean(m, p) {
   if (p.start !== undefined) m.start = String(p.start || '').trim().slice(0, 300);
   if (p.page !== undefined) m.page = String(p.page || '').trim().slice(0, 300);
   if (p.order !== undefined) m.order = Number.isFinite(+p.order) && p.order !== null && p.order !== '' ? +p.order : null;
+  // The game's debug trigger that sets it off (window.__ballast.triggers[name]) and the scene object it
+  // belongs to, when it was made from something the director clicked.
+  if (p.debug !== undefined) m.debug = String(p.debug || '').trim().slice(0, 80);
+  if (p.anchor !== undefined) m.anchor = String(p.anchor || '').trim().slice(0, 200);
 }
 
 export function add(gameId, body = {}) {
