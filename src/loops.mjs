@@ -4,6 +4,8 @@
 // answer needs), and turns the director's tuning and decisions into board tasks on "Lock In Changes".
 // The point is to keep a game on its core skill and retention curves: every audit also sorts recent
 // tickets by the loop they serve, so work drifting off every loop shows up.
+// By default the audit runs again when the game changes (a new GDD version, the director's notes and
+// verdicts, loop or goal work finished), at most every few hours, so the loops stay a source of truth.
 //
 // Models are formulas over the loop's parameters (see public/loopmath.js): each parameter has the value
 // read from the code (base) and the director's draft (value). Charts draw both, so a slider shows its
@@ -196,7 +198,29 @@ const LOCK_SCHEMA = {
 // ---------------------------------------------------------------------------
 // State
 
-const state = (game) => ((db.gameLoops ||= {})[game.id] ||= { every: 'off', at: '09:00', day: 1, model: '', loops: [], history: [], status: 'idle' });
+const state = (game) => ((db.gameLoops ||= {})[game.id] ||= { every: 'changes', at: '09:00', day: 1, model: '', loops: [], history: [], status: 'idle', autoV: 1 });
+export const SCHEDULES = { changes: 'When the game changes', ...gdd.SCHEDULES };
+const CHANGE_GAP = 6 * 3600e3; // at most one audit this often on changes
+
+// What changed since the last audit that the loops should answer to.
+function changesSince(game, st) {
+  const since = st.lastRunAt || 0;
+  if (!since) return [];
+  const director = orch.directorName();
+  const out = [];
+  const versions = (game.gdd?.versions || []).filter((v) => (v.at || 0) > since).length;
+  if (versions) out.push(`${versions} new GDD version${versions > 1 ? 's' : ''}`);
+  const notes = orch.readFeed(game.id, 600).filter((e) => e.kind === 'note' && (e.ts || 0) > since && (e.from === director || ['director', 'review', 'review-session', 'playtest'].includes(e.source))).length;
+  if (notes) out.push(`${notes} note${notes > 1 ? 's' : ''} from you`);
+  const verdicts = Object.values(game.pipeline?.tracks || {}).flatMap((t) => [...(t.goals || (t.goal ? [t.goal] : [])), ...(t.done || [])])
+    .flatMap((g) => g.cycles || []).filter((c) => (c.judgedAt || 0) > since && !/^Passed on its own/.test(c.verdictNotes || '')).length;
+  if (verdicts) out.push(`${verdicts} verdict${verdicts > 1 ? 's' : ''} on builds`);
+  const loopNotes = st.loops.reduce((a, l) => a + (l.pending || []).filter((n) => (n.at || 0) > since).length, 0);
+  if (loopNotes) out.push(`${loopNotes} change${loopNotes > 1 ? 's' : ''} noted on loops`);
+  const done = db.tasks.filter((t) => t.gameId === game.id && t.status === 'done' && (t.doneAt || 0) > since && (t.createdBy === 'Gameplay Loop' || t.goalId)).length;
+  if (done) out.push(`${done} loop or goal ticket${done > 1 ? 's' : ''} done`);
+  return out;
+}
 const emit = (gameId) => { bus.emit('event', { type: 'loops', gameId }); };
 const running = { audit: new Set(), chat: new Set(), lock: new Set() };
 
@@ -745,7 +769,7 @@ export function triageNote(game) {
 export function configure(gameId, body = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
   const st = state(game);
-  if (body.every !== undefined) st.every = gdd.SCHEDULES[body.every] ? body.every : 'off';
+  if (body.every !== undefined) st.every = SCHEDULES[body.every] ? body.every : 'off';
   if (body.at !== undefined) st.at = must(/^([01]?\d|2[0-3]):([0-5]\d)$/.test(String(body.at)) && String(body.at).padStart(5, '0'), 'Times look like 09:00.');
   if (body.day !== undefined) st.day = Math.min(6, Math.max(0, Number(body.day) || 0));
   if (body.model !== undefined) st.model = ['', 'opus', 'sonnet', 'fable'].includes(body.model) ? body.model : '';
@@ -761,7 +785,8 @@ export function publicState(game) {
     running: running.audit.has(game.id),
     asking: st.loops.filter((l) => running.chat.has(`${game.id}:${l.id}`)).map((l) => l.id),
     pending: pendingOf(game).map((x) => ({ loopId: x.loop.id, params: x.params.length, notes: x.notes.length })),
-    stages: STAGES, scales: SCALES, schedules: gdd.SCHEDULES, defaultModel: db.settings.auditModel || 'opus',
+    stages: STAGES, scales: SCALES, schedules: SCHEDULES, defaultModel: db.settings.auditModel || 'opus',
+    since: changesSince(game, st), changeGap: CHANGE_GAP,
     tasks: Object.fromEntries(db.tasks.filter((t) => t.gameId === game.id && (t.createdBy === 'Gameplay Loop' || (st.focus?.off || []).some((o) => o.num === t.num))).map((t) => [t.num, { status: t.status, title: t.title }])),
   };
 }
@@ -772,10 +797,22 @@ export function init() {
     if (st.lock?.status === 'running') st.lock = { status: 'error', error: 'Ballast restarted while locking in. Press Lock In Changes again.' };
     for (const l of st.loops || []) for (const m of l.chat || []) if (m.status === 'thinking') Object.assign(m, { status: 'error', text: 'Ballast restarted before this was answered. Ask again.' });
   }
+  // Loops that only ran when asked now follow the game's changes (once; the director can turn it off).
+  for (const st of Object.values(db.gameLoops || {})) if (!st.autoV) { if (st.every === 'off') st.every = 'changes'; st.autoV = 1; }
+  let lastChangeRun = 0;
   setInterval(() => {
     for (const game of db.games) {
       const st = db.gameLoops?.[game.id];
-      if (!st || st.every === 'off' || !st.nextAt || Date.now() < st.nextAt || running.audit.has(game.id)) continue;
+      if (!st || running.audit.has(game.id)) continue;
+      if (st.every === 'changes') {
+        // One audit per tick across all games, so a restart doesn't start them all at once.
+        if (Date.now() - lastChangeRun < 10 * 60e3 || (game.status || 'active') !== 'active' || !st.loops.length || st.status === 'running') continue;
+        if (Date.now() - (st.lastRunAt || 0) < CHANGE_GAP || !changesSince(game, st).length) continue;
+        lastChangeRun = Date.now();
+        try { startAudit(game.id, { scheduled: true }); } catch (err) { st.error = err.message; }
+        continue;
+      }
+      if (st.every === 'off' || !st.nextAt || Date.now() < st.nextAt) continue;
       if ((game.status || 'active') !== 'active') { st.nextAt = gdd.nextRun(st); continue; }
       try { startAudit(game.id, { scheduled: true }); } catch (err) { st.nextAt = gdd.nextRun(st); st.error = err.message; }
     }

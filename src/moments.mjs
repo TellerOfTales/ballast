@@ -4,6 +4,7 @@
 // drop. Any moment can be built: Ballast puts a ticket on the board to build it into its place in a
 // level, and marks it built when that ticket is done. Agents building a level get the moments that
 // belong there with their ticket.
+import '../public/skills.js';
 import fs from 'node:fs';
 import { db, save, uid } from './store.mjs';
 import { changed } from './bus.mjs';
@@ -23,13 +24,13 @@ export const KINDS = {
 // the skill's arc (introduce it safely, practise it, twist it, test mastery). Its parameters are the
 // knobs that set difficulty; the build exposes them so they can be tuned without code changes.
 export const MECHANIC = new Set(['tension', 'challenge', 'mastery', 'breather']);
-export const SKILLS = {
-  reaction: 'Reaction', precision: 'Precision and aim', timing: 'Timing and rhythm', perception: 'Perception and noticing',
-  spatial: 'Spatial reasoning and navigation', planning: 'Planning and strategy', management: 'Resource management',
-  memory: 'Memory and pattern learning', deduction: 'Deduction', composure: 'Composure under pressure', social: 'Social and reading people',
-};
+// The skills: one grouped, searchable list shared with the editor (public/skills.js); a moment can also
+// name a skill in its own words.
+const SK = globalThis.BallastSkills;
+export const SKILLS = Object.fromEntries(Object.values(SK.ALL).map((s) => [s.id, s.name]));
+const skillName = (k) => SK.label(k).toLowerCase();
 export const PHASES = { introduce: 'Introduce (safe to learn)', practise: 'Practise', twist: 'Twist (a new combination or constraint)', master: 'Test of mastery', none: 'Not part of a skill arc' };
-const skillList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter((x) => SKILLS[x]).slice(0, 6);
+const skillList = (v) => [...new Set((Array.isArray(v) ? v : String(v || '').split(',')).map((x) => SK.clean(x)).filter(Boolean))].slice(0, 8);
 export const STATUSES = { idea: 'Idea', ready: 'Ready to build', building: 'Being built', built: 'Built', cut: 'Cut' };
 const must = (v, msg, status = 400) => { if (!v) throw Object.assign(new Error(msg), { status }); return v; };
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
@@ -92,7 +93,7 @@ export const line = (m) => `M${m.num} ${m.title} (${KINDS[m.kind].toLowerCase()}
 // The RGD lines of a mechanic moment (empty for other kinds).
 export function design(m) {
   return [
-    m.skills?.length ? `Skills it tests: ${m.skills.map((k) => SKILLS[k].toLowerCase()).join(', ')}` : '',
+    m.skills?.length ? `Skills it tests: ${m.skills.map(skillName).join(', ')}` : '',
     m.mechanics ? `Mechanics: ${m.mechanics}` : '',
     m.intensity ? `Intensity: ${m.intensity}/5` : '',
     m.phase && m.phase !== 'none' ? `Stage of the skill arc: ${PHASES[m.phase]}` : '',
@@ -121,7 +122,7 @@ ${note ? `\nThe director: ${note}\n` : ''}
 1. Find or make its place${m.where ? ` (${m.where})` : ' in the level or section where it fits best, and say where you put it'}.
 2. Make it happen: ${m.trigger ? `the trigger above` : 'a clear trigger the player will hit'}, then the beat itself: staging, camera, sound, timing.${script ? ' Build the text as written: lines, beats and stage directions. Where the game can\'t do something it asks for, build the nearest thing and say what you changed.' : ''}
 3. Make it feel the way it should${m.feel ? ` (${m.feel})` : ''}: pacing, a pause before the payoff, sound and light on the beat.${m.kind === 'easteregg' ? ' Keep it hidden: easy to miss, delightful to find.' : ''}${mech ? `
-4. Build it as a challenge, not a script: it tests ${m.skills?.length ? m.skills.map((k) => SKILLS[k].toLowerCase()).join(', ') : 'the skills named above'} and nothing else by accident (no surprise deaths from things the player hasn't learned). ${m.phase === 'introduce' ? 'It introduces the skill: forgiving, readable, impossible to fail badly.' : m.phase === 'master' ? 'It tests mastery: everything the player learned about this skill, at full pressure, with a fair read on every threat.' : m.phase === 'twist' ? 'It twists the skill: a new combination or constraint the player can read before it bites.' : ''}
+4. Build it as a challenge, not a script: it tests ${m.skills?.length ? m.skills.map(skillName).join(', ') : 'the skills named above'} and nothing else by accident (no surprise deaths from things the player hasn't learned). ${m.phase === 'introduce' ? 'It introduces the skill: forgiving, readable, impossible to fail badly.' : m.phase === 'master' ? 'It tests mastery: everything the player learned about this skill, at full pressure, with a fair read on every threat.' : m.phase === 'twist' ? 'It twists the skill: a new combination or constraint the player can read before it bites.' : ''}
 5. Expose its parameters (${m.params || 'speeds, timing windows, counts, distances, damage'}) as named tunables in one place (a config object or data file), with the values you chose and why, so they can be tuned without code changes. Say what each does to the intensity.` : ''}
 ${mech ? 6 : 4}. Give it a start point: a checkpoint or debug start that drops the player a few seconds before the moment (a URL parameter, a debug menu entry or a save), so it can be played, tuned and replayed again and again. Say in your report exactly how to start there.
 ${mech ? 7 : 5}. Record a short video of it playing in the game and attach it, so the director can watch the moment land.`,

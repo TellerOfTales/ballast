@@ -441,6 +441,7 @@ route('DELETE', '/api/games/:id/loops/:loop/changes/:change', (p) => loops.dropN
 route('DELETE', '/api/games/:id/loops/:loop/charts/:chart', (p) => loops.removeChart(p.id, p.loop, p.chart));
 route('GET', '/api/designs', (_, __, q) => design.list(q.get('game') ? { gameId: q.get('game') } : {}));
 route('POST', '/api/designs', (_, body) => design.create(body || {}));
+route('POST', '/api/games/:id/design/from-gdd', (p) => design.fromGdd(p.id));
 route('GET', '/api/designs/:id', (p) => design.publicDesign(p.id));
 route('PATCH', '/api/designs/:id', (p, body) => design.edit(p.id, body || {}));
 route('DELETE', '/api/designs/:id', (p) => design.remove(p.id));
@@ -554,7 +555,7 @@ async function handle(req, res, remote = false) {
       if (req.method !== 'GET' && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return send(res, 403, { error: 'Cross-origin request refused' });
       if (pathname.startsWith('/agent-api/')) return send(res, 403, { error: 'Forbidden' });
       if (pathname === '/' || pathname === '/index.html') return serveFile(res, PUBLIC, 'index.html');
-      if (/^\/(app\.js|design\.js|loopmath\.js|style\.css)$/.test(pathname)) return serveFile(res, PUBLIC, pathname.slice(1));
+      if (/^\/(app\.js|design\.js|loopmath\.js|skills\.js|style\.css)$/.test(pathname)) return serveFile(res, PUBLIC, pathname.slice(1));
       return await routeRequest(req, res, url, pathname);
     }
 
@@ -575,7 +576,7 @@ async function handle(req, res, remote = false) {
         'set-cookie': `ballast=${db.secrets.uiToken}; HttpOnly; SameSite=Strict; Path=/`,
       });
     }
-    if (/^\/(app\.js|design\.js|loopmath\.js|style\.css|favicon\.svg|logo\.svg|manifest\.webmanifest)$/.test(pathname)) return serveFile(res, PUBLIC, pathname.slice(1));
+    if (/^\/(app\.js|design\.js|loopmath\.js|skills\.js|style\.css|favicon\.svg|logo\.svg|manifest\.webmanifest)$/.test(pathname)) return serveFile(res, PUBLIC, pathname.slice(1));
 
     // Sandboxed artifact frames get no cookie, so file URLs can carry a read-only key in
     // the path instead (/f/<key>/...). In the path, relative links inside HTML artifacts keep it.

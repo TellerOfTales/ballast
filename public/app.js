@@ -345,7 +345,7 @@ function renderTabs() {
   const pendingIn = (d) => tasksOf(g.id).filter((t) => t.discipline === d && t.review?.state === 'pending').length
     + openQuestions(g.id).filter((q) => q.discipline === d).length
     + (S.st.deptNotes || []).filter((n) => n.gameId === g.id && n.discipline === d && n.status === 'new').length;
-  const pipeWaiting = (g.pipeline?.tracks ? Object.values(g.pipeline.tracks) : []).filter((t) => t.goal?.status === 'active' && ['testing', 'build-failed', 'error'].includes(t.goal.cycles?.at(-1)?.status)).length;
+  const pipeWaiting = gameGoals(g).filter((x) => ['testing', 'build-failed', 'error'].includes(x.cycles?.at(-1)?.status)).length;
   const main = [
     ['pipeline', 'Pipeline', pipeWaiting || ''],
     ['gdd', 'GDD', (g.gdd?.drafts || []).filter((x) => x.status === 'review').length || ''],
@@ -1699,7 +1699,8 @@ function lpSchedule(d) {
     <select class="mini" data-lp-sched="every">${Object.entries(d.schedules).map(([k, v]) => `<option value="${k}"${k === every ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>
     ${every === 'daily' || every === 'weekly' ? `${every === 'weekly' ? `<select class="mini" data-lp-sched="day">${LP_DAYS.map((n, i) => `<option value="${i}"${i === (d.day ?? 1) ? ' selected' : ''}>${n}</option>`).join('')}</select>` : ''}<input class="mini" type="time" data-lp-sched="at" value="${esc(d.at || '09:00')}">` : ''}
     <select class="mini" data-lp-sched="model" title="Model for the audit">${[['', `Default (${d.defaultModel})`], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['fable', 'Fable']].map(([k, v]) => `<option value="${k}"${k === (d.model || '') ? ' selected' : ''}>${v}</option>`).join('')}</select>
-    ${d.nextAt && every !== 'off' ? `<span class="hint" style="margin:0">next ${esc(new Date(d.nextAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
+    ${d.nextAt && every !== 'off' && every !== 'changes' ? `<span class="hint" style="margin:0">next ${esc(new Date(d.nextAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
+    ${every === 'changes' ? `<span class="hint" style="margin:0" title="Runs again when the GDD, your notes and verdicts, or the loop and goal work change, at most every ${Math.round((d.changeGap || 216e5) / 36e5)} hours">${d.since?.length ? `Changed since the last audit: ${esc(d.since.join(', '))}${d.running ? '' : d.lastRunAt && Date.now() - d.lastRunAt < (d.changeGap || 216e5) ? `. Runs again ${esc(new Date(d.lastRunAt + (d.changeGap || 216e5)).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))} or when you press Audit` : '. Runs again shortly'}` : 'Up to date with the game'}</span>` : ''}
   </div>`;
 }
 
@@ -4965,7 +4966,59 @@ document.addEventListener('drop', (e) => {
 
 const MOMENT_KINDS = { story: 'Story beat', player: 'Player moment', setpiece: 'Set piece', dialogue: 'Dialogue or script', easteregg: 'Easter egg', tension: 'Tension', challenge: 'Challenge', mastery: 'Mastery test', breather: 'Breather', other: 'Other' };
 const MECH_KINDS = new Set(['tension', 'challenge', 'mastery', 'breather']);
-const SKILLS = { reaction: 'Reaction', precision: 'Precision and aim', timing: 'Timing and rhythm', perception: 'Perception', spatial: 'Spatial and navigation', planning: 'Planning and strategy', management: 'Resource management', memory: 'Memory and patterns', deduction: 'Deduction', composure: 'Composure under pressure', social: 'Reading people' };
+const SKILLS = Object.fromEntries(Object.values(BallastSkills.ALL).map((x) => [x.id, x.name]));
+
+// A searchable pick-many list of player skills (public/skills.js), with the game's own skills (from its
+// design and other moments) and room for one in the director's words.
+function skillPicker(g, chosen) {
+  const own = new Set();
+  for (const m of g.moments || []) for (const k of m.skills || []) if (!SKILLS[k]) own.add(k);
+  const dz = typeof DZ !== 'undefined' ? (DZ.list || []).find((x) => x.gameId === g.id) : null;
+  for (const x of (dz && DZ.data[dz.id]?.skills) || []) own.add(x.name);
+  const chip = (k) => `<span class="sp-chip" data-skill="${esc(k)}">${esc(SKILLS[k] || k)}<button type="button" class="sp-x" data-sp-drop="${esc(k)}" title="Remove">×</button></span>`;
+  return `<div class="skillpick" data-own="${esc(JSON.stringify([...own]))}">
+    <div class="sp-chips">${(chosen || []).map(chip).join('')}</div>
+    <input type="search" class="sp-q" placeholder="Search skills: timing, fear, framing a shot, tracking…" autocomplete="off">
+    <div class="sp-list"></div></div>`;
+}
+function skillPickerList(box) {
+  const q = $('.sp-q', box).value.trim();
+  const have = new Set($$('.sp-chip', box).map((c) => c.dataset.skill));
+  const own = JSON.parse(box.dataset.own || '[]').filter((k) => !have.has(k) && (!q || k.toLowerCase().includes(q.toLowerCase())));
+  const found = BallastSkills.search(q).filter((x) => !have.has(x.id));
+  const groups = [];
+  for (const x of found) { let gr = groups.find((y) => y.id === x.group); if (!gr) groups.push((gr = { id: x.group, name: x.groupName, items: [] })); gr.items.push(x); }
+  const exact = q && [...Object.values(BallastSkills.ALL).map((x) => x.name), ...own].some((n) => n.toLowerCase() === q.toLowerCase());
+  $('.sp-list', box).innerHTML = `${own.length ? `<div class="sp-group"><span>This game's own</span>${own.map((k) => `<button type="button" class="sp-opt" data-sp-add="${esc(k)}">${esc(k)}</button>`).join('')}</div>` : ''}
+    ${groups.map((gr) => `<div class="sp-group"><span>${esc(gr.name)}</span>${gr.items.map((x) => `<button type="button" class="sp-opt" data-sp-add="${x.id}">${esc(x.name)}</button>`).join('')}</div>`).join('')}
+    ${!q || groups.length || own.length ? '' : '<p class="hint" style="margin:0 0 6px">No skill in the list matches.</p>'}
+    ${q && !exact ? `<button type="button" class="sp-opt sp-new" data-sp-add="${esc(q)}">+ Add "${esc(q)}" as a skill of its own</button>` : ''}`;
+}
+const skillsChosen = (root) => $$('.skillpick .sp-chip', root).map((c) => c.dataset.skill);
+document.addEventListener('input', (e) => { const box = e.target.closest?.('.skillpick'); if (box && e.target.matches('.sp-q')) skillPickerList(box); });
+document.addEventListener('focusin', (e) => { const box = e.target.closest?.('.skillpick'); if (box && e.target.matches('.sp-q')) { box.classList.add('open'); skillPickerList(box); } });
+document.addEventListener('mousedown', (e) => { for (const box of $$('.skillpick.open')) if (!box.contains(e.target)) box.classList.remove('open'); });
+document.addEventListener('keydown', (e) => {
+  const box = e.target.closest?.('.skillpick');
+  if (!box || !e.target.matches('.sp-q')) return;
+  if (e.key === 'Enter') { e.preventDefault(); $('.sp-opt', box)?.click(); }
+  else if (e.key === 'Escape') { e.stopPropagation(); box.classList.remove('open'); e.target.blur(); }
+});
+document.addEventListener('click', (e) => {
+  const add = e.target.closest?.('[data-sp-add]');
+  const drop = e.target.closest?.('[data-sp-drop]');
+  const box = (add || drop)?.closest('.skillpick');
+  if (!box) return;
+  e.preventDefault();
+  if (drop) drop.closest('.sp-chip').remove();
+  else if ($$('.sp-chip', box).length >= 8) toast('Eight skills at most: a moment that tests everything tests nothing.', true);
+  else {
+    const k = BallastSkills.clean(add.dataset.spAdd);
+    if (!$$('.sp-chip', box).some((c) => c.dataset.skill === k)) $('.sp-chips', box).insertAdjacentHTML('beforeend', `<span class="sp-chip" data-skill="${esc(k)}">${esc(SKILLS[k] || k)}<button type="button" class="sp-x" data-sp-drop="${esc(k)}" title="Remove">×</button></span>`);
+    const q = $('.sp-q', box); q.value = ''; q.focus();
+  }
+  skillPickerList(box);
+});
 const PHASES = { none: 'Not part of a skill arc', introduce: 'Introduce (safe to learn)', practise: 'Practise', twist: 'Twist', master: 'Test of mastery' };
 const intensityDots = (n) => (n ? `<span class="intensity" title="Intensity ${n}/5">${'●'.repeat(n)}${'○'.repeat(5 - n)}</span>` : '');
 const MOMENT_STATUS = { idea: 'Idea', ready: 'Ready to build', building: 'Being built', built: 'Built', cut: 'Cut' };
@@ -5032,7 +5085,7 @@ function momentModal(id) {
       </div>
       <label class="field"><span>What the player should feel</span><input name="feel" value="${esc(m.feel || '')}" placeholder="e.g. dread, then relief when the lantern catches"></label>
       <details class="rgd" ${MECH_KINDS.has(m.kind) || m.skills?.length ? 'open' : ''}><summary><b>Skills and challenge</b> <span class="hint" style="display:inline">for tension, challenge and mastery moments</span></summary>
-        <div class="field"><span class="field-label">Skills it tests</span><div class="subj-refs">${Object.entries(SKILLS).map(([k, l]) => `<label class="check"><input type="checkbox" name="skill_${k}" ${(m.skills || []).includes(k) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div></div>
+        <div class="field"><span class="field-label">Skills it tests</span>${skillPicker(g, m.skills)}</div>
         <div class="two">
           <label class="field"><span>Intensity</span><select name="intensity">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}"${(m.intensity || 0) === n ? ' selected' : ''}>${n ? `${n} · ${['', 'calm', 'easy', 'tense', 'hard', 'peak'][n]}` : 'Not set'}</option>`).join('')}</select></label>
           <label class="field"><span>Stage of the skill arc</span><select name="phase">${Object.entries(PHASES).map(([v, l]) => opt(v, m.phase || 'none', l)).join('')}</select></label>
@@ -5062,7 +5115,7 @@ function momentModal(id) {
     },
     actions: [{ label: 'Cancel' }, { label: m.id ? 'Save' : 'Add to the catalog', kind: 'primary', onClick: (root) => {
       const f = formData(root);
-      const body = { ...Object.fromEntries(Object.entries(f).filter(([k]) => !k.startsWith('skill_'))), skills: Object.keys(SKILLS).filter((k) => f[`skill_${k}`]) };
+      const body = { ...f, skills: skillsChosen(root) };
       return m.id ? api('PATCH', `/api/games/${g.id}/moments/${m.id}`, body) : api('POST', `/api/games/${g.id}/moments`, body);
     } }],
   });
@@ -5797,6 +5850,9 @@ function selectGame(id) {
 // Pipeline: Goal → Build → Test → Verdict, one goal per track (src/pipeline.mjs).
 
 const PIPE = { data: {}, loading: {}, sig: {}, draft: {} }; // draft: verdict notes being written, per goal
+// The game's active goals across tracks (a track can run several side by side; older state had one).
+const trackGoalList = (t) => t?.goals || (t?.goal ? [t.goal] : []);
+const gameGoals = (g) => Object.values(g?.pipeline?.tracks || {}).flatMap(trackGoalList).filter((x) => x?.status === 'active');
 const PIPE_LOQ = ['L0 Greybox', 'L1 Functional', 'L2 Polished', 'L3 Ship'];
 
 async function loadPipe(gid = S.gameId) {
@@ -5807,17 +5863,18 @@ async function loadPipe(gid = S.gameId) {
 }
 
 function pipeNext(d) {
-  const tracks = d.tracks;
-  const at = (s) => tracks.find((t) => t.goal?.cycle?.status === s);
-  let x;
-  if ((x = at('testing'))) return { tone: 'go', text: `Play the build and judge it: <b>${esc(x.goal.title)}</b>, cycle ${x.goal.cycle.n}.`, track: x.id };
-  if ((x = at('build-failed'))) return { tone: 'bad', text: `The build for <b>${esc(x.goal.title)}</b> failed. Have an agent fix it, or try again.`, track: x.id };
-  if ((x = at('error'))) return { tone: 'bad', text: `Planning <b>${esc(x.goal.title)}</b> didn't work. Plan it again.`, track: x.id };
-  const gp = tracks.find((t) => t.id === 'gameplay');
-  if (!gp.goal) return { tone: 'go', text: 'Start here: set the <b>gameplay</b> goal, or ask Ballast to suggest one. Everything else follows from it.', track: 'gameplay' };
-  if ((x = at('planning')) || (x = tracks.find((t) => t.goal?.planning))) return { tone: 'wait', text: `Planning cycle ${x.goal.cycle?.n || 1} of <b>${esc(x.goal.title)}</b>…`, track: x.id };
-  if ((x = at('building-game'))) return { tone: 'wait', text: `Building <b>${esc(x.goal.title)}</b>, cycle ${x.goal.cycle.n}…`, track: x.id };
-  if ((x = at('building'))) { const t = x.goal.cycle.tickets; return { tone: 'wait', text: `Agents are on <b>${esc(x.goal.title)}</b>, cycle ${x.goal.cycle.n}: ${t.filter((y) => y.status === 'done').length} of ${t.length} tickets done. When they're done, Ballast builds it for you to play.`, track: x.id }; }
+  const all = d.tracks.flatMap((t) => (t.goals || []).map((goal) => ({ id: t.id, goal })));
+  const at = (s) => all.filter((x) => x.goal.cycle?.status === s);
+  const names = (xs) => xs.map((x) => `<b>${esc(x.goal.title)}</b>`).join(' and ');
+  let xs;
+  if ((xs = at('testing')).length) return { tone: 'go', text: `Play the build and judge it: ${xs.map((x) => `<b>${esc(x.goal.title)}</b>, cycle ${x.goal.cycle.n}`).join('; ')}.`, track: xs[0].id };
+  if ((xs = at('build-failed')).length) return { tone: 'bad', text: `The build for ${names(xs)} failed. Have an agent fix it, or try again.`, track: xs[0].id };
+  if ((xs = at('error')).length) return { tone: 'bad', text: `Planning ${names(xs)} didn't work. Plan it again.`, track: xs[0].id };
+  if (!all.some((x) => x.id === 'gameplay')) return { tone: 'go', text: 'Start here: set the <b>gameplay</b> goal, or ask Ballast to suggest one. Everything else follows from it.', track: 'gameplay' };
+  const busyNow = [...at('planning'), ...all.filter((x) => x.goal.planning && x.goal.cycle?.status !== 'planning'), ...at('building-game'), ...at('building')];
+  if (busyNow.length) {
+    return { tone: 'wait', text: busyNow.map((x) => { const c = x.goal.cycle; const t = c?.tickets || []; return c?.status === 'building' ? `Agents are on <b>${esc(x.goal.title)}</b>, cycle ${c.n}: ${t.filter((y) => y.status === 'done').length} of ${t.length} tickets done.` : c?.status === 'building-game' ? `Building <b>${esc(x.goal.title)}</b>, cycle ${c.n}…` : `Planning cycle ${c?.n || 1} of <b>${esc(x.goal.title)}</b>…`; }).join(' ') + (at('building').length ? ' When a cycle\'s tickets are done, Ballast builds it for you to play.' : ''), track: busyNow[0].id };
+  }
   return { tone: 'wait', text: 'Nothing waiting on you.' };
 }
 
@@ -5838,40 +5895,45 @@ function renderPipeline(fresh = false) {
   el.innerHTML = `
     <div class="row pf-top"><h2 class="grow" style="margin:0">Pipeline</h2>
       <label class="check" style="margin:0"><input type="checkbox" data-pipe-on ${d.on ? 'checked' : ''}><span>On</span></label></div>
-    <p class="hint">One goal at a time per track. Each goal is worked in small cycles; every cycle ends in a build you play, and you decide: <b>Hit</b> (the goal is reached at its level) or <b>Iterate</b> (your notes become the next cycle). While a goal is active, only its cycle's tickets are worked.</p>
+    <p class="hint">Goals per track, usually one, and another beside it when you want to start on the next thing (Level 2 while Level 1 is still iterating). Each goal is worked in small cycles; every cycle ends in a build you play, and you decide: <b>Hit</b> (the goal is reached at its level) or <b>Iterate</b> (your notes become the next cycle). While goals are active, only their cycles' tickets are worked.</p>
     <div class="pipe-next ${next.tone}">${next.tone === 'go' ? '▶' : next.tone === 'bad' ? '!' : '…'} <span>${next.text}</span></div>
     <div class="pipe-tracks">${d.tracks.map((t) => pipeTrack(g, t)).join('')}</div>
     ${d.waiting.length ? `<details class="card"><summary><b>Waiting for a cycle</b> <span class="hint" style="display:inline;margin:0">${d.waiting.length} ticket${d.waiting.length === 1 ? '' : 's'} on the board that aren't in a current cycle, so no one takes them</span></summary>
       <ul class="pipe-waiting">${d.waiting.map((w) => `<li><span class="link" data-act="thread-open" data-id="${w.id}">#${w.num}</span> ${esc(w.title)} <span class="hint" style="display:inline;margin:0">· ${esc(w.createdBy || '')}</span>
-        ${d.tracks.filter((t) => t.goal?.cycle).map((t) => `<button class="ghost small" data-act="pipe-pull" data-id="${w.id}" data-goal="${t.goal.id}">Add to ${t.label}</button>`).join('')}</li>`).join('')}</ul></details>` : ''}`;
+        ${d.tracks.flatMap((t) => (t.goals || []).filter((x) => x.cycle).map((x) => `<button class="ghost small" data-act="pipe-pull" data-id="${w.id}" data-goal="${x.id}" title="${esc(t.label)}: ${esc(x.title)}">Add to ${esc(x.title.length > 28 ? `${x.title.slice(0, 26)}…` : x.title)}</button>`)).join('')}</li>`).join('')}</ul></details>` : ''}`;
 }
 
 function pipeTrack(g, t) {
-  const goal = t.goal;
-  const c = goal?.cycle;
-  const steps = ['Plan', 'Build', 'Test', 'Verdict'];
-  const stepAt = !c ? 0 : { planning: 0, error: 0, building: 1, 'building-game': 1, 'build-failed': 1, testing: 2, judged: 3 }[c.status] ?? 0;
+  const goals = t.goals || [];
   const sugg = t.suggestion;
   const head = `<div class="row" style="gap:8px"><h3 class="grow" style="margin:0">${t.label}</h3>
     ${t.id === 'art' ? '<button class="ghost small" data-act="look-open" title="References with roles, the look bible, the critic and the look kit">Look bible</button>' : ''}
     ${t.deptPending ? `<button class="ghost small" data-act="tab" data-tab="${t.dept}" title="Work waiting for your review in the ${esc(t.label)} department">${t.deptPending} to review</button>` : ''}
     <select class="mini" data-pipe-review="${t.id}" title="Who passes this track's goals">${[['director', 'You judge'], ['auto', 'Passes on its own']].map(([v, l]) => `<option value="${v}"${t.review === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
     ${t.stages?.length ? `<div class="pipe-stages">${t.stages.map((s, i) => { const at = t.stages.findIndex((y) => y.id === t.stage); return `<button class="${s.id === t.stage ? 'now' : i < at ? 'done' : ''}" data-act="pipe-stage" data-track="${t.id}" data-stage="${s.id}" title="${esc(s.hint)}">${esc(s.label)}</button>`; }).join('<i>›</i>')}</div>` : ''}`;
-  if (!goal) {
-    return `<div class="card pipe-track">${head}<p class="hint" style="margin:4px 0 8px">${esc(t.hint)}</p>
-      ${sugg?.status === 'thinking' ? '<p class="hint">Reading the GDD and the code to suggest what comes first…</p>'
+  const more = goals.length > 0;
+  const room = goals.length < (t.maxGoals || 4);
+  const add = !room ? '' : `${more ? `<details class="pipe-more"${sugg?.status === 'thinking' || sugg?.status === 'ready' ? ' open' : ''}><summary>Start another ${esc(t.label.toLowerCase())} goal beside ${goals.length === 1 ? 'this one' : 'these'}</summary>` : `<p class="hint" style="margin:4px 0 8px">${esc(t.hint)}</p>`}
+      ${sugg?.status === 'thinking' ? `<p class="hint">Reading the GDD and the code to suggest ${more ? 'what can run beside it' : 'what comes first'}…</p>`
         : sugg?.status === 'ready' ? `<div class="pipe-sugg"><div class="hint" style="margin:0">Suggested next goal</div><b>${esc(sugg.title)}</b> <span class="pill">${PIPE_LOQ[sugg.loq]}</span>
             <p style="margin:4px 0">${esc(sugg.text)}</p><p class="hint" style="margin:0 0 6px"><b>Why first:</b> ${esc(sugg.why)}</p>
             ${sugg.next?.length ? `<div class="hint" style="margin:0 0 6px">Then: ${sugg.next.map((n, i) => `${i + 1}. ${esc(n.title)}`).join(' · ')}</div>` : ''}
-            <button class="primary small" data-act="pipe-accept" data-track="${t.id}">Make this the goal</button> <button class="ghost small" data-act="pipe-goal" data-track="${t.id}" data-from-sugg="1">Edit first</button></div>`
+            <button class="primary small" data-act="pipe-accept" data-track="${t.id}">${more ? 'Start it beside' : 'Make this the goal'}</button> <button class="ghost small" data-act="pipe-goal" data-track="${t.id}" data-from-sugg="1">Edit first</button></div>`
         : sugg?.status === 'error' ? `<p class="hint" style="color:var(--red)">${esc(sugg.error)}</p>` : ''}
-      <div class="row" style="gap:6px;margin-top:8px"><button class="${sugg?.status === 'ready' ? 'ghost' : 'primary'} small" data-act="pipe-suggest" data-track="${t.id}"${sugg?.status === 'thinking' ? ' disabled' : ''}>${sugg?.status === 'ready' ? 'Suggest another' : 'Suggest the next goal'}</button><button class="ghost small" data-act="pipe-goal" data-track="${t.id}">Write a goal</button></div>
-      ${t.done.length ? `<div class="hint" style="margin:8px 0 0">Done: ${t.done.map((x) => `${x.status === 'hit' ? '✓' : '✕'} ${esc(x.title)}`).join(' · ')}</div>` : ''}</div>`;
-  }
+      <div class="row" style="gap:6px;margin-top:8px"><button class="${sugg?.status === 'ready' || more ? 'ghost' : 'primary'} small" data-act="pipe-suggest" data-track="${t.id}"${sugg?.status === 'thinking' ? ' disabled' : ''}>${sugg?.status === 'ready' ? 'Suggest another' : 'Suggest the next goal'}</button><button class="ghost small" data-act="pipe-goal" data-track="${t.id}">Write a goal</button></div>${more ? '</details>' : ''}`;
+  const done = t.done.length ? `<div class="hint" style="margin:8px 0 0">Done: ${t.done.map((x) => `${x.status === 'hit' ? '✓' : '✕'} ${esc(x.title)}`).join(' · ')}</div>` : '';
+  return `<div class="card pipe-track${more ? ' active' : ''}">${head}${goals.map((x, i) => pipeGoalCard(g, t, x, i > 0)).join('')}${add}${done}</div>`;
+}
+
+// One active goal on a track: its cycle, tickets, test plan and verdict.
+function pipeGoalCard(g, t, goal, several) {
+  const c = goal.cycle;
+  const steps = ['Plan', 'Build', 'Test', 'Verdict'];
+  const stepAt = !c ? 0 : { planning: 0, error: 0, building: 1, 'building-game': 1, 'build-failed': 1, testing: 2, judged: 3 }[c.status] ?? 0;
   const build = c?.buildId ? S.st.builds.find((b) => b.id === c.buildId) || c.build : null;
   const gyms = (g.gyms || []).filter((x) => x.status === 'ready' && !gymPageOf(x) && goal.sectionIds.some((id) => id === x.sectionId || id === x.subId));
   const media = c?.media || [];
-  return `<div class="card pipe-track active">${head}
+  return `<div class="pipe-goal${several ? ' several' : ''}">
     <div style="margin-top:6px"><b>${esc(goal.title)}</b> <span class="pill">to ${PIPE_LOQ[goal.loq]}</span>${goal.sectionIds.map((id) => ` <span class="pill link" data-act="tree-open" data-id="${id}" title="Open it in the GDD tree">${esc(treeName(g, id))}</span>`).join('')}</div>
     ${goal.text ? `<div class="fx-text">${esc(goal.text)}</div>` : ''}
     <div class="pipe-steps">${steps.map((s, i) => `<span class="${i < stepAt ? 'done' : i === stepAt ? 'now' : ''}">${s}</span>`).join('<i>›</i>')}</div>
@@ -5890,7 +5952,7 @@ function pipeTrack(g, t) {
         <div class="chips pipe-chips" id="chips-pipe-${goal.id}">${chipsHtml(`pipe-${goal.id}`)}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button type="button" class="icon-btn" data-act="pipe-attach" data-goal="${goal.id}" title="Attach screenshots, a playtest video or audio (a voice note, or a sound that's wrong)">${ICON_CLIP}</button><input type="file" multiple hidden data-pipe-file="${goal.id}" accept="image/*,video/*,audio/*,.txt,.md,.json,.log">
           <button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
-    <div class="row" style="margin-top:8px"><span class="grow"></span><a href="#" class="hint" data-act="pipe-stop" data-track="${t.id}">Stop this goal</a></div>
+    <div class="row" style="margin-top:8px"><span class="grow"></span><a href="#" class="hint" data-act="pipe-stop" data-track="${t.id}" data-goal="${goal.id}">Stop this goal</a></div>
   </div>`;
 }
 
@@ -5913,7 +5975,7 @@ function pipeGoalModal(track, fromSugg, prefill = null) {
   const box = (x, sub) => `<label class="check${sub ? ' goal-sub' : ''}"><input type="checkbox" name="sec_${x.id}"${on(x.id) ? ' checked' : ''}><span>${esc(x.name)}</span></label>`;
   modal({
     title: `${t.label} goal`, wide: true,
-    body: `<p class="hint">One goal, reached in a few short cycles. Each cycle ends in a build you play and judge.</p>
+    body: `<p class="hint">One goal, reached in a few short cycles. Each cycle ends in a build you play and judge. ${(t.goals || []).length ? `It runs beside ${(t.goals || []).map((x) => `<b>${esc(x.title)}</b>`).join(' and ')}, which carr${(t.goals || []).length === 1 ? 'ies' : 'y'} on.` : ''}</p>
       ${prefill ? `<label class="field"><span>Track</span><select name="track">${Object.entries(TL).map(([id, l]) => `<option value="${id}"${id === track ? ' selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       <label class="field"><span>Goal</span><input name="title" value="${esc(s.title)}" placeholder="e.g. Level 1 underground: survival at greybox"></label>
       <label class="field"><span>What done looks like (checkable by playing)</span><textarea name="text" rows="4" placeholder="e.g. I can walk the Cabbagetown tunnel start to finish, my thirst, hunger and fear change as I play, and I can find water and food to recover.">${esc(s.text)}</textarea></label>
@@ -6028,7 +6090,7 @@ function renderTree(fresh = false) {
   const feats = r?.features || [];
   const tasks = tasksOf(g.id);
   const drafts = g.gdd?.drafts || [];
-  const goals = Object.values(g.pipeline?.tracks || {}).map((t) => t.goal).filter((x) => x?.status === 'active');
+  const goals = gameGoals(g);
   let sel = TREE.sel[g.id];
   if (!treeNode(g, sel)) sel = TREE.sel[g.id] = feats[0]?.id;
   const view = JSON.stringify([feats, sel, [...(TREE.open[g.id] || [])], drafts.map((d) => [d.id, d.status, d.edits?.length]), tasks.filter((t) => t.featureId || t.subId).map((t) => [t.id, t.status, t.subId]), goals.map((x) => [x.id, x.sectionIds]), g.gyms]);
@@ -6105,7 +6167,7 @@ document.addEventListener('click', (e) => {
   const gid = S.gameId;
   const open = (TREE.open[gid] ||= new Set());
   if (tog) { const id = tog.dataset.treeTog; if (open.has(id)) open.delete(id); else open.add(id); if (TREE.sel[gid] !== id) { renderTree(true); return; } }
-  if (sel && !tog) TREE.sel[gid] = sel.dataset.treeSel;
+  if (sel && !tog) { TREE.sel[gid] = sel.dataset.treeSel; if (e.target.closest('#web-panel')) WEB.sel[gid] = sel.dataset.treeSel; }
   renderTree(true);
   webSelect();
 });
@@ -6136,125 +6198,107 @@ document.addEventListener('change', async (e) => {
 
 
 // ---------------------------------------------------------------------------
-// GDD web: every part of the design as a map, with how the systems connect (feeds, needs, pulls
-// against). Laid out by a small force simulation, drawn in SVG; pan by dragging, zoom with the wheel.
+// GDD web: every part of the design on one readable map. Sections are cards in fixed places (story
+// and systems, then the levels in order, then art, audio and tech), each listing its parts. Lines are
+// drawn only for what you're looking at: hover a part to see what it connects to, click to pin it, click
+// empty space to let go. With nothing in focus, the few strongest links between sections show faintly.
+// Drag (left or right button) to move around, scroll to zoom.
 
-const WEB = { pos: {}, sig: {}, view: {}, kinds: { feeds: true, needs: true, against: true }, drag: null };
+const WEB = { sel: {}, hover: null, view: {}, kinds: { feeds: true, needs: true, against: true }, drag: null, q: '' };
 const TRACK_COLOR = { gameplay: 'var(--blue)', art: 'var(--accent)', audio: 'var(--violet)', tech: 'var(--muted)' };
 const LINK_LABEL = { feeds: 'feeds', needs: 'needs', against: 'pulls against' };
 const LINK_BACK = { feeds: 'is fed by', needs: 'is needed by', against: 'pulls against' };
+const WEB_COLS = 6;
+const WEB_AGG = 18; // strongest section-to-section links shown with nothing in focus
 
-// Stable pseudo-random from a string, so the first layout is the same every time.
-const webHash = (s) => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return ((h >>> 0) % 1000) / 1000; };
-
-function webGraph(g) {
+const webIsLevel = (f) => f.area === 'level' || /^level\s*\d+/i.test(f.name || '');
+function webGroups(g) {
   const feats = S.st.roadmaps?.[g.id]?.features || [];
-  const nodes = [];
-  const tree = [];
-  for (const f of feats) {
-    const track = AREA_TRACK[f.area] || 'gameplay';
-    nodes.push({ id: f.id, name: f.name, sec: true, track, lv: f.level ?? -1, section: f.id });
-    for (const s of f.subs || []) { nodes.push({ id: s.id, name: s.name, sec: false, track, lv: s.base ?? -1, est: s.estimated, section: f.id }); tree.push({ from: f.id, to: s.id }); }
-  }
-  const ids = new Set(nodes.map((n) => n.id));
-  const links = (g.roadmap?.links || []).filter((l) => ids.has(l.from) && ids.has(l.to));
-  return { nodes, tree, links };
+  const track = (f) => AREA_TRACK[f.area] || 'gameplay';
+  return [
+    { id: 'systems', label: 'Story and systems', items: feats.filter((f) => !webIsLevel(f) && track(f) === 'gameplay') },
+    { id: 'levels', label: 'Levels', items: feats.filter(webIsLevel) },
+    { id: 'craft', label: 'Art, audio and tech', items: feats.filter((f) => !webIsLevel(f) && track(f) !== 'gameplay') },
+  ].filter((x) => x.items.length);
 }
-
-function webLayout(gid, graph) {
-  const old = WEB.pos[gid] || {};
-  const secs = graph.nodes.filter((n) => n.sec);
-  const P = {};
-  graph.nodes.forEach((n) => {
-    if (old[n.id]) { P[n.id] = { ...old[n.id] }; return; }
-    const si = secs.findIndex((s) => s.id === n.section);
-    const a = (si / Math.max(1, secs.length)) * Math.PI * 2;
-    const R = 120 + secs.length * 22;
-    const cx = Math.cos(a) * R; const cy = Math.sin(a) * R;
-    P[n.id] = n.sec ? { x: cx, y: cy } : { x: cx + (webHash(n.id) - 0.5) * 90, y: cy + (webHash(n.id + 'y') - 0.5) * 90 };
-  });
-  const list = graph.nodes.map((n) => ({ n, p: P[n.id], vx: 0, vy: 0 }));
-  const at = Object.fromEntries(list.map((x) => [x.n.id, x]));
-  const springs = [
-    ...graph.tree.map((e) => ({ a: at[e.from], b: at[e.to], len: 55, k: 0.06 })),
-    ...graph.links.map((e) => ({ a: at[e.from], b: at[e.to], len: 200, k: 0.008 })),
-  ].filter((s) => s.a && s.b);
-  const fresh = list.some((x) => !old[x.n.id]);
-  const steps = fresh ? 420 : 60;
-  for (let it = 0; it < steps; it++) {
-    const cool = 1 - it / steps;
-    for (let i = 0; i < list.length; i++) {
-      const A = list[i];
-      for (let j = i + 1; j < list.length; j++) {
-        const B = list[j];
-        let dx = A.p.x - B.p.x; let dy = A.p.y - B.p.y;
-        let d2 = dx * dx + dy * dy;
-        if (d2 < 1) { dx = webHash(A.n.id + B.n.id) - 0.5; dy = 0.5 - webHash(B.n.id + A.n.id); d2 = 1; }
-        if (d2 > 640000) continue;
-        const f = (A.n.sec && B.n.sec ? 6000 : A.n.sec || B.n.sec ? 3600 : 2200) / d2;
-        const d = Math.sqrt(d2);
-        A.vx += (dx / d) * f; A.vy += (dy / d) * f; B.vx -= (dx / d) * f; B.vy -= (dy / d) * f;
-      }
-    }
-    for (const s of springs) {
-      const dx = s.b.p.x - s.a.p.x; const dy = s.b.p.y - s.a.p.y;
-      const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      const f = (d - s.len) * s.k;
-      s.a.vx += (dx / d) * f; s.a.vy += (dy / d) * f; s.b.vx -= (dx / d) * f; s.b.vy -= (dy / d) * f;
-    }
-    for (const x of list) {
-      x.vx -= x.p.x * 0.003; x.vy -= x.p.y * 0.003;
-      const v = Math.min(30 * cool + 2, Math.hypot(x.vx, x.vy));
-      const m = Math.hypot(x.vx, x.vy) || 1;
-      x.p.x += (x.vx / m) * v; x.p.y += (x.vy / m) * v;
-      x.vx *= 0.5; x.vy *= 0.5;
-    }
-  }
-  WEB.pos[gid] = P;
-  return P;
+// Each part's section id.
+function webSecOf(g) {
+  const out = {};
+  for (const f of S.st.roadmaps?.[g.id]?.features || []) { out[f.id] = f.id; for (const s of f.subs || []) out[s.id] = f.id; }
+  return out;
 }
-
-// Short labels: "Level 1: Cabbagetown Tunnel Monster (Toronto)" → "Level 1: Cabbagetown Tunnel Monster".
-const webLabel = (name) => { const s = String(name).replace(/\s*\([^)]*\)\s*$/, '').split(':')[0].length < 9 ? String(name).replace(/\s*\([^)]*\)\s*$/, '') : String(name).split(/[:,(]/)[0].trim(); return s.length > 30 ? `${s.slice(0, 28)}…` : s; };
-const webR = (n) => (n.sec ? 11 + Math.max(0, n.lv) * 2.5 : 6 + Math.max(0, n.lv) * 2);
+const webLinks = (g) => (g.roadmap?.links || []).filter((l) => WEB.kinds[l.kind]);
+// What a focused part stands for: a part is itself; a section is itself and all its parts.
+function webMembers(g, id) {
+  const n = treeNode(g, id);
+  if (!n) return [];
+  return n.sub ? [id] : [id, ...(n.section.subs || []).map((s) => s.id)];
+}
+// Links between different sections, counted per pair, strongest first.
+function webPairs(g) {
+  const secOf = webSecOf(g);
+  const m = new Map();
+  for (const l of webLinks(g)) {
+    const a = secOf[l.from], b = secOf[l.to];
+    if (!a || !b || a === b) continue;
+    const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+    const x = m.get(k) || { a: a < b ? a : b, b: a < b ? b : a, n: 0, kinds: {} };
+    x.n++; x.kinds[l.kind] = (x.kinds[l.kind] || 0) + 1;
+    m.set(k, x);
+  }
+  return [...m.values()].sort((x, y) => y.n - x.n);
+}
 
 function renderWeb(fresh = false) {
   const el = $('#gddweb');
   if (!el) return;
   if (!fresh && el.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName)) return;
   const g = game();
-  const graph = webGraph(g);
+  const feats = S.st.roadmaps?.[g.id]?.features || [];
   const st = g.roadmap?.linksStatus;
-  const shape = JSON.stringify([graph.nodes.map((n) => [n.id, n.lv, n.name]), graph.links.map((l) => [l.id, l.kind]), WEB.kinds, st?.status]);
-  const goals = Object.values(g.pipeline?.tracks || {}).map((t) => t.goal).filter((x) => x?.status === 'active');
-  if (!graph.nodes.length) {
+  if (!feats.length) {
     el.innerHTML = `<div class="card"><p style="margin:0 0 8px">The GDD isn't broken into sections yet.</p><button class="primary small" data-act="tab" data-tab="roadmap">Break the GDD into sections</button></div>`;
     return;
   }
-  if (fresh || WEB.sig[g.id] !== shape || !$('#web-svg', el)) {
-    WEB.sig[g.id] = shape;
-    const P = webLayout(g.id, graph);
+  const goals = gameGoals(g);
+  const all = g.roadmap?.links || [];
+  const shape = JSON.stringify([feats.map((f) => [f.id, f.name, f.level, f.area, (f.subs || []).map((s) => [s.id, s.name, s.base, s.estimated])]), all.length, WEB.kinds, st?.status, goals.map((x) => x.sectionIds)]);
+  if (fresh || el.dataset.shape !== shape || !$('#web-vp', el)) {
+    el.dataset.shape = shape;
+    const secOf = webSecOf(g);
+    const counts = {};
+    for (const l of webLinks(g)) {
+      const a = secOf[l.from], b = secOf[l.to];
+      if (!a || !b || a === b) continue;
+      for (const s of [a, b]) (counts[s] ||= { feeds: 0, needs: 0, against: 0 })[l.kind]++;
+    }
     const inGoal = new Set(goals.flatMap((x) => x.sectionIds));
-    const shown = graph.links.filter((l) => WEB.kinds[l.kind]);
-    const line = (l, cls) => { const a = P[l.from]; const b = P[l.to]; return `<line class="${cls}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" data-from="${l.from}" data-to="${l.to}"${l.kind ? ` marker-end="${l.kind === 'against' ? '' : `url(#wa-${l.kind})`}"` : ''}><title>${esc(l.why || '')}</title></line>`; };
-    const nodeSvg = (n) => { const p = P[n.id]; const r = webR(n); const col = TRACK_COLOR[n.track]; return `<g class="wn${n.sec ? ' sec' : ''}${inGoal.has(n.id) ? ' goal' : ''}" data-tree-sel="${n.id}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})">
-        ${inGoal.has(n.id) ? `<circle r="${r + 6}" class="wn-halo"/>` : ''}
-        <circle r="${r}" style="${n.sec ? `stroke:${col};fill:var(--panel-2)` : `fill:${col}${n.lv < 0 ? ';fill-opacity:.35' : ''}`}"/>
-        <text y="${r + 12}" text-anchor="middle">${esc(n.sec ? webLabel(n.name) : n.name.length > 30 ? `${n.name.slice(0, 28)}…` : n.name)}${n.lv >= 0 ? ` · L${n.lv}${n.est ? '?' : ''}` : ''}</text><title>${esc(n.name)}</title></g>`; };
-    const counts = { feeds: 0, needs: 0, against: 0 };
-    for (const l of graph.links) counts[l.kind]++;
+    const total = { feeds: 0, needs: 0, against: 0 };
+    for (const l of all) total[l.kind] = (total[l.kind] || 0) + 1;
+    const card = (f) => {
+      const c = counts[f.id];
+      const track = AREA_TRACK[f.area] || 'gameplay';
+      return `<div class="wm-card${inGoal.has(f.id) ? ' goal' : ''}" data-web-id="${f.id}" data-name="${esc(f.name.toLowerCase())}" style="--tc:${TRACK_COLOR[track]}">
+        <div class="wm-head"><span class="wm-name">${esc(f.name)}</span>${lvPill(f.level ?? -1)}</div>
+        ${c ? `<div class="wm-counts">${Object.entries(c).filter(([, n]) => n).map(([k, n]) => `<span class="wk ${k}">${n} ${LINK_LABEL[k]}</span>`).join('')}</div>` : ''}
+        <div class="wm-subs">${(f.subs || []).map((s) => `<div class="wm-sub${inGoal.has(s.id) ? ' goal' : ''}" data-web-id="${s.id}" data-name="${esc(s.name.toLowerCase())}" title="${esc(s.summary || s.name)}"><i class="wm-lv l${s.base ?? -1}${s.estimated ? ' est' : ''}"></i><span>${esc(s.name)}</span></div>`).join('')}</div>
+      </div>`;
+    };
     el.innerHTML = `
       <div class="row pf-top"><h2 class="grow" style="margin:0">GDD web</h2>
-        ${st?.status === 'thinking' ? '<span class="hint" style="margin:0">Mapping the connections…</span>' : `<button class="${graph.links.length ? 'ghost' : 'primary'} small" data-act="web-map">${graph.links.length ? 'Map the connections again' : 'Find the connections'}</button>`}</div>
-      <p class="hint">Every part of the design and how the systems connect. An arrow means the first <b>feeds</b> the second (changes it), a dashed arrow that it <b>needs</b> it, a dotted line that the two <b>pull against</b> each other. Goals build what a part needs first; a note on a part checks what it feeds; test plans check the neighbours. ${graph.nodes.some((n) => !n.sec) ? '' : 'Break sections into subsections on the Tree view for a finer web. '}Drag to move around, scroll to zoom, click a part.</p>
+        ${st?.status === 'thinking' ? '<span class="hint" style="margin:0">Mapping the connections…</span>' : `<button class="${all.length ? 'ghost' : 'primary'} small" data-act="web-map">${all.length ? 'Map the connections again' : 'Find the connections'}</button>`}</div>
+      <p class="hint">Every part of the design, section by section. <b>Hover</b> a part to see what it connects to; <b>click</b> it to keep it in view, and click empty space (or press Esc) to see everything again. Drag to move around, scroll to zoom.</p>
       ${st?.status === 'error' ? `<p style="color:var(--red)">${esc(st.error || '')}</p>` : ''}
-      <div class="web-bar">${Object.entries(LINK_LABEL).map(([k, l]) => `<label class="check web-k ${k}"><input type="checkbox" data-web-kind="${k}"${WEB.kinds[k] ? ' checked' : ''}><i></i><span>${l} <span class="hint" style="display:inline;margin:0">${counts[k]}</span></span></label>`).join('')}
+      <div class="web-bar"><input type="search" class="web-q" data-web-q placeholder="Find a part…" value="${esc(WEB.q)}" autocomplete="off">
+        ${Object.entries(LINK_LABEL).map(([k, l]) => `<label class="check web-k ${k}"><input type="checkbox" data-web-kind="${k}"${WEB.kinds[k] ? ' checked' : ''}><i></i><span>${l} <span class="hint" style="display:inline;margin:0">${total[k] || 0}</span></span></label>`).join('')}
         <span class="grow"></span>${Object.entries(TRACK_COLOR).map(([t, c]) => `<span class="web-legend"><i style="background:${c}"></i>${t}</span>`).join('')}<button class="ghost small" data-act="web-fit">Fit</button></div>
       <div class="web-wrap">
-        <svg id="web-svg" class="web-svg"><defs>
-          <marker id="wa-feeds" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8b94a3"/></marker>
-          <marker id="wa-needs" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5aa9ff"/></marker></defs>
-          <g id="web-g">${graph.tree.map((e) => line(e, 'we tree')).join('')}${shown.map((l) => line(l, `we ${l.kind}`)).join('')}${graph.nodes.filter((n) => n.sec).map(nodeSvg).join('')}${graph.nodes.filter((n) => !n.sec).map(nodeSvg).join('')}</g></svg>
+        <div class="web-vp" id="web-vp"><div class="web-world" id="web-world" style="--cols:${WEB_COLS}">
+          <svg class="web-lines" id="web-lines"><defs>
+            <marker id="wa-feeds" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#aab3c2"/></marker>
+            <marker id="wa-needs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5aa9ff"/></marker></defs><g id="web-lines-g"></g></svg>
+          ${webGroups(g).map((gr) => `<section class="wm-band"><h4>${esc(gr.label)} <span>${gr.items.length}</span></h4><div class="wm-cards">${gr.items.map(card).join('')}</div></section>`).join('')}
+        </div></div>
         <div class="web-panel" id="web-panel"></div>
       </div>`;
     if (!WEB.view[g.id]) requestAnimationFrame(() => webFit());
@@ -6265,48 +6309,122 @@ function renderWeb(fresh = false) {
 
 function webApply() {
   const v = WEB.view[S.gameId];
-  const gEl = $('#web-g');
-  if (gEl && v) gEl.setAttribute('transform', `translate(${v.x.toFixed(1)},${v.y.toFixed(1)}) scale(${v.k.toFixed(3)})`);
-  $('#web-svg')?.classList.toggle('far', (v?.k || 1) < 0.7);
+  const w = $('#web-world');
+  if (w && v) w.style.transform = `translate(${v.x.toFixed(1)}px,${v.y.toFixed(1)}px) scale(${v.k.toFixed(3)})`;
+  $('#web-vp')?.classList.toggle('far', (v?.k || 1) < 0.5);
 }
 function webFit() {
-  const svg = $('#web-svg');
-  const P = WEB.pos[S.gameId];
-  if (!svg || !P) return;
-  const xs = Object.values(P).map((p) => p.x); const ys = Object.values(P).map((p) => p.y);
-  const w = svg.clientWidth || 800; const h = svg.clientHeight || 600;
-  const minX = Math.min(...xs) - 60; const maxX = Math.max(...xs) + 60; const minY = Math.min(...ys) - 40; const maxY = Math.max(...ys) + 50;
-  if (w < 120 || h < 120) { requestAnimationFrame(() => webFit()); return; } // not laid out yet
-  const k = Math.min(2, w / (maxX - minX), h / (maxY - minY));
-  WEB.view[S.gameId] = { k, x: w / 2 - ((minX + maxX) / 2) * k, y: h / 2 - ((minY + maxY) / 2) * k };
+  const vp = $('#web-vp');
+  const w = $('#web-world');
+  if (!vp || !w) return;
+  const W = vp.clientWidth, H = vp.clientHeight;
+  if (W < 120 || H < 120) { requestAnimationFrame(() => webFit()); return; } // not laid out yet
+  const ww = w.offsetWidth, wh = w.offsetHeight;
+  // Fit the width (the map reads top to bottom), but never so small the names can't be read.
+  const k = Math.max(0.45, Math.min(1, (W - 20) / ww, Math.max((H - 20) / wh, (W - 20) / ww)));
+  WEB.view[S.gameId] = { k, x: Math.max(10, (W - ww * k) / 2), y: 10 };
   webApply();
+  webSelect();
 }
 
-// Selection: the part, its neighbours and their lines light up; the panel shows the part.
+// Focus: the part (or section) in focus, what it connects to and the lines between; the rest dims.
 function webSelect() {
   const g = game();
-  const sel = TREE.sel[g.id];
-  const svg = $('#web-svg');
+  const vp = $('#web-vp');
   const panel = $('#web-panel');
-  if (!svg || !panel) return;
-  const near = new Set([sel]);
-  for (const l of g.roadmap?.links || []) { if (l.from === sel) near.add(l.to); if (l.to === sel) near.add(l.from); }
-  const n = treeNode(g, sel);
-  if (n?.sub) near.add(n.section.id);
-  if (n && !n.sub) for (const s of n.section.subs || []) near.add(s.id);
-  svg.classList.toggle('focus', !!n);
-  for (const el of svg.querySelectorAll('.wn')) { el.classList.toggle('sel', el.dataset.treeSel === sel); el.classList.toggle('near', near.has(el.dataset.treeSel)); }
-  for (const el of svg.querySelectorAll('.we')) el.classList.toggle('near', el.dataset.from === sel || el.dataset.to === sel);
-  const x = n && (n.sub || n.section);
-  const psig = JSON.stringify([sel, x, (g.roadmap?.links || []).filter((l) => l.from === sel || l.to === sel), (g.gdd?.drafts || []).map((d) => [d.id, d.status]), tasksOf(g.id).filter((t) => t.featureId === sel || t.subId === sel).map((t) => t.status), g.gyms, Object.values(g.pipeline?.tracks || {}).map((t) => t.goal?.id)]);
-  if (panel.dataset.view === psig) return;
-  if (!panel.contains(document.activeElement) || !/TEXTAREA|INPUT|SELECT/.test(document.activeElement?.tagName)) {
-    panel.dataset.view = psig;
-    if (!n) { panel.innerHTML = '<p class="hint">Click a part to see it, its connections and its notes.</p>'; return; }
-    const tasks = tasksOf(g.id);
-    const goals = Object.values(g.pipeline?.tracks || {}).map((t) => t.goal).filter((x) => x?.status === 'active');
-    panel.innerHTML = treeDetail(g, n, tasks, g.gdd?.drafts || [], goals);
+  if (!vp || !panel) return;
+  let sel = WEB.sel[g.id];
+  if (sel && !treeNode(g, sel)) sel = WEB.sel[g.id] = null;
+  const focus = sel || (WEB.hover && treeNode(g, WEB.hover) ? WEB.hover : null);
+  const secOf = webSecOf(g);
+  const mine = focus ? webMembers(g, focus) : [];
+  const mineSet = new Set(mine);
+  const links = focus ? webLinks(g).filter((l) => mineSet.has(l.from) || mineSet.has(l.to)) : [];
+  const near = new Set(links.flatMap((l) => [l.from, l.to]).filter((id) => !mineSet.has(id)));
+  const nearSecs = new Set([...near].map((id) => secOf[id]));
+  const q = WEB.q.trim().toLowerCase();
+  vp.classList.toggle('focus', !!focus);
+  vp.classList.toggle('searching', !focus && !!q);
+  for (const el of vp.querySelectorAll('[data-web-id]')) {
+    const id = el.dataset.webId;
+    const isCard = el.classList.contains('wm-card');
+    el.classList.toggle('sel', id === focus);
+    el.classList.toggle('mine', mineSet.has(id) || (isCard && secOf[focus] === id));
+    el.classList.toggle('near', near.has(id) || (isCard && nearSecs.has(id)));
+    el.classList.toggle('match', !!q && el.dataset.name.includes(q));
   }
+  webLines(g, focus, links);
+  const n = sel && treeNode(g, sel);
+  const psig = JSON.stringify([sel, n && (n.sub || n.section), (g.roadmap?.links || []).filter((l) => l.from === sel || l.to === sel), (g.gdd?.drafts || []).map((d) => [d.id, d.status]), tasksOf(g.id).filter((t) => t.featureId === sel || t.subId === sel).map((t) => t.status), g.gyms, gameGoals(g).map((x) => x.id), WEB.kinds, (g.roadmap?.links || []).length]);
+  if (panel.dataset.view === psig) return;
+  if (panel.contains(document.activeElement) && /TEXTAREA|INPUT|SELECT/.test(document.activeElement?.tagName)) return;
+  panel.dataset.view = psig;
+  if (!n) { panel.innerHTML = webOverview(g); return; }
+  panel.innerHTML = treeDetail(g, n, tasksOf(g.id), g.gdd?.drafts || [], gameGoals(g));
+}
+
+// With nothing picked: what the map holds, and the strongest ties between sections.
+function webOverview(g) {
+  const feats = S.st.roadmaps?.[g.id]?.features || [];
+  const parts = feats.reduce((a, f) => a + (f.subs?.length || 0), 0);
+  const pairs = webPairs(g).slice(0, 10);
+  const name = (id) => esc(feats.find((f) => f.id === id)?.name || id);
+  return `<h3 style="margin:0 0 6px">The whole design</h3>
+    <p style="margin:0 0 10px">${feats.length} sections · ${parts} parts · ${(g.roadmap?.links || []).length} connections.</p>
+    <p class="hint" style="margin:0 0 12px">Hover any part to see its connections; click to keep it picked and read it here.</p>
+    ${pairs.length ? `<b>Most connected sections</b><ul class="web-pairs">${pairs.map((p) => `<li><span class="link" data-web-pick="${p.a}">${name(p.a)}</span> ↔ <span class="link" data-web-pick="${p.b}">${name(p.b)}</span> <span class="hint" style="display:inline;margin:0">${p.n}</span></li>`).join('')}</ul>` : '<p class="hint">No connections mapped yet: press <b>Find the connections</b>.</p>'}`;
+}
+
+// The lines: for a part in focus, one per connection, from part to part; with nothing in focus, the
+// strongest section-to-section ties, faint.
+function webLines(g, focus, links) {
+  const svg = $('#web-lines');
+  const gEl = $('#web-lines-g');
+  const world = $('#web-world');
+  if (!svg || !gEl || !world) return;
+  svg.setAttribute('width', world.scrollWidth);
+  svg.setAttribute('height', world.scrollHeight);
+  const k = WEB.view[S.gameId]?.k || 1;
+  const wr = world.getBoundingClientRect();
+  const box = (id) => {
+    const el = world.querySelector(`[data-web-id="${CSS.escape(id)}"]`);
+    if (!el) return null;
+    const head = el.classList.contains('wm-card') ? el.querySelector('.wm-head') || el : el;
+    const r = head.getBoundingClientRect();
+    return { l: (r.left - wr.left) / k, r: (r.right - wr.left) / k, y: (r.top + r.height / 2 - wr.top) / k };
+  };
+  const path = (a, b) => {
+    if (!a || !b) return null;
+    // Leave from the side facing the other end; same column: loop out to the right.
+    let x1, x2, c1, c2;
+    if (b.l > a.r) { x1 = a.r; x2 = b.l; } else if (a.l > b.r) { x1 = a.l; x2 = b.r; } else { x1 = a.r; x2 = b.r; }
+    const dx = Math.max(40, Math.abs(x2 - x1) * 0.45);
+    if (x1 === a.r && x2 === b.r) { c1 = x1 + dx; c2 = x2 + dx; } else { c1 = x1 + (x2 > x1 ? dx : -dx); c2 = x2 + (x2 > x1 ? -dx : dx); }
+    return `M${x1.toFixed(1)},${a.y.toFixed(1)} C${c1.toFixed(1)},${a.y.toFixed(1)} ${c2.toFixed(1)},${b.y.toFixed(1)} ${x2.toFixed(1)},${b.y.toFixed(1)}`;
+  };
+  let out = '';
+  if (focus) {
+    for (const l of links) {
+      const d = path(box(l.from), box(l.to));
+      if (d) out += `<path class="wl ${l.kind}" d="${d}"${l.kind === 'against' ? '' : ` marker-end="url(#wa-${l.kind})"`}><title>${esc(`${treeName(g, l.from)} ${LINK_LABEL[l.kind]} ${treeName(g, l.to)}${l.why ? `: ${l.why}` : ''}`)}</title></path>`;
+    }
+  } else if (!WEB.q.trim()) {
+    const pairs = webPairs(g).slice(0, WEB_AGG);
+    const top = pairs[0]?.n || 1;
+    for (const p of pairs) {
+      const d = path(box(p.a), box(p.b));
+      if (d) out += `<path class="wl agg" d="${d}" style="stroke-width:${(1 + 3 * (p.n / top)).toFixed(1)}"><title>${esc(`${treeName(g, p.a)} ↔ ${treeName(g, p.b)}: ${p.n} connections`)}</title></path>`;
+    }
+  }
+  gEl.innerHTML = out;
+}
+
+function webPick(id) {
+  const gid = S.gameId;
+  WEB.sel[gid] = id && WEB.sel[gid] !== id ? id : null;
+  if (WEB.sel[gid]) TREE.sel[gid] = WEB.sel[gid];
+  WEB.hover = null;
+  webSelect();
 }
 
 // What a part connects to, with a way to add and remove links (in the tree's and the web's panels).
@@ -6326,16 +6444,49 @@ document.addEventListener('submit', async (e) => {
   if (!f.to.value) return;
   try { await api('PATCH', `/api/games/${S.gameId}/gddtree/links`, { add: { from: f.dataset.webLink, to: f.to.value, kind: f.kind.value } }); } catch (err) { fail(err); }
 });
+// Picking, hovering, searching, panning (left or right button) and zooming the web.
+document.addEventListener('click', (e) => {
+  const pick = e.target.closest?.('[data-web-pick]');
+  if (pick) { webPick(pick.dataset.webPick); return; }
+  if (!e.target.closest?.('#web-vp')) return;
+  if (WEB.justDragged && Date.now() - WEB.justDragged < 80) return;
+  webPick(e.target.closest('[data-web-id]')?.dataset.webId || null);
+});
+document.addEventListener('pointerover', (e) => {
+  if (WEB.drag?.moved || !e.target.closest?.('#web-vp')) return;
+  const id = e.target.closest('[data-web-id]')?.dataset.webId || null;
+  if (id === WEB.hover) return;
+  WEB.hover = id;
+  if (!WEB.sel[S.gameId]) webSelect();
+});
+document.addEventListener('pointerout', (e) => {
+  const vp = e.target.closest?.('#web-vp');
+  if (!vp || vp.contains(e.relatedTarget) || !WEB.hover) return;
+  WEB.hover = null;
+  if (!WEB.sel[S.gameId]) webSelect();
+});
+document.addEventListener('input', (e) => {
+  if (!e.target.matches?.('[data-web-q]')) return;
+  WEB.q = e.target.value;
+  webSelect();
+});
+document.addEventListener('keydown', (e) => {
+  if (!$('#web-vp')) return;
+  if (e.target.matches?.('[data-web-q]')) {
+    if (e.key === 'Escape') { WEB.q = ''; e.target.value = ''; webSelect(); }
+    else if (e.key === 'Enter') { const m = $('#web-vp .match'); if (m) webPick(m.dataset.webId); }
+    return;
+  }
+  if (e.key === 'Escape' && WEB.sel[S.gameId] && !e.target.matches?.('input, textarea, select')) webPick(null);
+});
 document.addEventListener('change', (e) => {
   const k = e.target.closest('[data-web-kind]');
   if (!k) return;
   WEB.kinds[k.dataset.webKind] = k.checked;
   renderWeb(true);
 });
-// Pan and zoom.
 document.addEventListener('pointerdown', (e) => {
-  const svg = e.target.closest?.('#web-svg');
-  if (!svg || e.button !== 0) return;
+  if (!e.target.closest?.('#web-vp') || (e.button !== 0 && e.button !== 2)) return;
   const v = WEB.view[S.gameId];
   if (!v) return;
   WEB.drag = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y, moved: false };
@@ -6351,16 +6502,16 @@ document.addEventListener('pointermove', (e) => {
   webApply();
 });
 document.addEventListener('pointerup', () => { if (WEB.drag?.moved) WEB.justDragged = Date.now(); WEB.drag = null; });
-document.addEventListener('click', (e) => { if (WEB.justDragged && Date.now() - WEB.justDragged < 50 && e.target.closest?.('#web-svg')) { e.stopPropagation(); e.preventDefault(); } }, true);
+document.addEventListener('contextmenu', (e) => { if (e.target.closest?.('#web-vp')) e.preventDefault(); });
 document.addEventListener('wheel', (e) => {
-  const svg = e.target.closest?.('#web-svg');
-  if (!svg) return;
+  const vp = e.target.closest?.('#web-vp');
+  if (!vp) return;
   e.preventDefault();
   const v = WEB.view[S.gameId];
   if (!v) return;
-  const r = svg.getBoundingClientRect();
+  const r = vp.getBoundingClientRect();
   const px = e.clientX - r.left; const py = e.clientY - r.top;
-  const k2 = Math.max(0.15, Math.min(4, v.k * Math.exp(-e.deltaY * 0.0015)));
+  const k2 = Math.max(0.2, Math.min(2.5, v.k * Math.exp(-e.deltaY * 0.0015)));
   v.x = px - ((px - v.x) * k2) / v.k; v.y = py - ((py - v.y) * k2) / v.k; v.k = k2;
   webApply();
 }, { passive: false });
@@ -7433,7 +7584,7 @@ const ACTIONS = {
     toast('Goal set. Planning cycle 1…');
     loadPipe();
   },
-  'pipe-stop': (d) => confirmModal('Stop this goal?', 'Its tickets stay on the board but nobody works them until a goal takes them in. You can set a new goal straight away.', 'Stop goal', async () => { await api('PATCH', `/api/games/${S.gameId}/pipeline/tracks/${d.track}`, { stop: true }); loadPipe(); }),
+  'pipe-stop': (d) => confirmModal('Stop this goal?', 'Its tickets stay on the board but nobody works them until a goal takes them in. You can set a new goal straight away.', 'Stop goal', async () => { await api('PATCH', `/api/games/${S.gameId}/pipeline/tracks/${d.track}`, { stop: true, goalId: d.goal }); loadPipe(); }),
   'pipe-retry': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${d.goal}/retry`, {}); toast('Planning again…'); loadPipe(); },
   'pipe-fixbuild': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${d.goal}/retry`, { fix: true }); toast('An agent will fix the build; then it builds again.'); loadPipe(); },
   'pipe-retrybuild': async (d) => { await api('POST', `/api/games/${S.gameId}/pipeline/goals/${d.goal}/retry`, {}); toast('Building again shortly…'); loadPipe(); },

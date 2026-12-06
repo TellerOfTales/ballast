@@ -3,7 +3,7 @@
 // The Design page lists every idea; a design attached to a game also shows in that game's GDD tab.
 // Loaded after app.js and uses its helpers (S, $, $$, api, esc, md, modal, toast, fail, ACTIONS).
 
-const DZ = { list: null, data: {}, loading: {}, reload: {}, sel: load('designId') || null };
+const DZ = { list: null, data: {}, loading: {}, reload: {}, sel: load('designId') || null, inferred: {} };
 const DZ_TYPES = [['achiever', 'Achievers', 'goals and visible progress'], ['explorer', 'Explorers', 'understanding and discovery'], ['socializer', 'Socializers', 'people'], ['killer', 'Killers', 'acting on other players']];
 const DZ_TYPE = Object.fromEntries(DZ_TYPES.map(([k, n]) => [k, n]));
 const DZ_SCALES = ['moment', 'encounter', 'session', 'meta'];
@@ -67,6 +67,16 @@ async function renderGameDesign() {
   if (!DZ.list) { host.innerHTML = '<p class="hint pad">Loading…</p>'; await dzLoadList(); }
   const g = game();
   const id = dzShownId();
+  const gddFirst = !!(g.gdd?.versions?.length || S.st.roadmaps?.[g.id]?.features?.length);
+  if (!id && gddFirst) {
+    host.innerHTML = `<div class="scroll pad"><div class="card dz-intro"><b>Design</b>
+      <p>Working out ${esc(g.name)}'s design from its GDD: who it's for, the loops, the mechanics, the skills they train and the progression. It fills in here in a minute or two, and stays in step each time the GDD changes. You can change anything in it yourself.</p></div></div>`;
+    if (!DZ.inferred[g.id]) {
+      DZ.inferred[g.id] = true;
+      try { const d = await api('POST', `/api/games/${g.id}/design/from-gdd`); DZ.data[d.id] = d; await dzLoadList(); renderGameDesign(); } catch (err) { DZ.inferred[g.id] = false; fail(err); }
+    }
+    return;
+  }
   if (!id) {
     const free = DZ.list.filter((x) => !x.gameId);
     host.innerHTML = `<div class="scroll pad"><div class="card dz-intro"><b>Design</b>
@@ -130,6 +140,7 @@ function dzRenderTop(d) {
   top.innerHTML = `<input class="dz-name" data-dz-field="meta||name" value="${esc(d.name)}" title="Rename">
     <label class="dz-ctl"><span>Game</span><select class="mini" data-dz-field="meta||gameId"><option value="">None yet</option>${games.map((g) => `<option value="${g.id}"${g.id === d.gameId ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
     <label class="dz-ctl"><span>Model</span><select class="mini" data-dz-field="meta||model">${[['', `Default (${d.defaultModel})`], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['fable', 'Fable']].map(([k, v]) => `<option value="${k}"${k === (d.model || '') ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+    ${dzGddState(d)}
     <span class="spacer"></span>
     <button class="ghost small" data-act="dz-undo"${d.undo ? ` title="Undo: ${esc(d.undo)}"` : ' disabled'}>Undo</button>
     <button class="primary small" data-act="dz-prod" title="Check the design is ready, write the game's GDD for AI development, then set up the roadmap and a first goal">${d.production ? 'Production' : 'Put into production'}</button>
@@ -143,7 +154,7 @@ function dzRenderTop(d) {
 // The conversation
 
 function dzMsg(d, m) {
-  if (m.role === 'director') return `<div class="th-msg me"><div class="th-head"><b>${esc(S.st.settings.directorName || 'You')}</b> <span class="hint" style="display:inline">${clock(m.at)}</span></div><div class="md">${md(m.text)}</div></div>`;
+  if (m.role === 'director') return `<div class="th-msg me${m.auto ? ' auto' : ''}"><div class="th-head"><b>${m.auto ? 'Ballast' : esc(S.st.settings.directorName || 'You')}</b> <span class="hint" style="display:inline">${clock(m.at)}</span></div><div class="md">${md(m.text)}</div></div>`;
   const liveText = m.status === 'thinking' ? (d.live?.text || '') : m.text;
   const changes = m.changes || [];
   const open = changes.filter((c) => c.status === 'pending' || c.status === 'failed');
@@ -169,6 +180,19 @@ function dzRenderThread(d) {
   if (atBottom || d.busy) el.scrollTop = el.scrollHeight;
   $('#dz-send').disabled = !!d.busy;
   $('#dz-who').textContent = d.busy ? 'Claude is answering…' : 'Ctrl+Enter sends. Answers come from the account with the most weekly room.';
+}
+
+// Where the design stands with its game's GDD.
+function dzGddState(d) {
+  if (!d.game?.canInfer) return '';
+  const st = d.gddSync;
+  const v = d.game.gddVersion;
+  if (st?.status === 'running') return '<span class="pill running" title="Claude is reading the GDD and changing the design to match">Reading the GDD…</span>';
+  const behind = d.fromGdd && v > (d.fromGdd.v || 0);
+  const label = !d.fromGdd ? 'Fill in from the GDD' : behind ? `Update from GDD v${v}` : 'Check against the GDD';
+  const note = st?.status === 'error' ? `<span class="hint" style="margin:0;color:var(--red)" title="${esc(st.error || '')}">GDD read failed</span>`
+    : d.fromGdd ? `<span class="hint" style="margin:0" title="Each new GDD version updates the design by itself">${behind ? `GDD v${v} is newer` : `In step with the GDD${d.fromGdd.v ? ` v${d.fromGdd.v}` : ''}`}</span>` : '';
+  return `${note}<button class="${behind || !d.fromGdd ? 'primary' : 'ghost'} small" data-act="dz-from-gdd"${d.busy ? ' disabled' : ''}>${label}</button>`;
 }
 
 function dzLive(ev) {
@@ -471,6 +495,11 @@ function dzMarkdown(d) {
 Object.assign(ACTIONS, {
   'design': () => { S.view = 'design'; store('view', 'design'); renderLive(); },
   'dz-pick': (x) => dzSelect(x.id),
+  'dz-from-gdd': async () => {
+    const d = dzCur();
+    const gid = d?.gameId || S.gameId;
+    try { const r = await api('POST', `/api/games/${gid}/design/from-gdd`); DZ.data[r.id] = r; toast('Claude is reading the GDD and bringing the design in step (a minute or two). Undo takes it back.'); dzRender(r.id); } catch (err) { fail(err); }
+  },
   'dz-new': async (x) => {
     const d = await api('POST', '/api/designs', x.game ? { gameId: x.game } : { name: 'Untitled idea' });
     DZ.data[d.id] = d;

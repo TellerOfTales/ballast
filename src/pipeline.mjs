@@ -1,6 +1,7 @@
-// The pipeline: game development as Goal → Build → Test → Verdict, one goal at a time per track.
-// - Tracks: gameplay, art, audio, tech. Each has at most one active goal ("Level 1: the Cabbagetown
-//   underground, survival at L0 Greybox"): what it covers, the level of quality (LOQ) to reach, and
+// The pipeline: game development as Goal → Build → Test → Verdict, goal by goal per track.
+// - Tracks: gameplay, art, audio, tech. Each has its active goals ("Level 1: the Cabbagetown
+//   underground, survival at L0 Greybox"), usually one, but the director can start another beside it
+//   (Level 2 while Level 1 is still iterating): what it covers, the level of quality (LOQ) to reach, and
 //   the GDD sections it touches. Ballast can suggest the next goal and the order after it.
 // - Cycles: a goal is worked in small cycles. Claude plans each cycle (a handful of tickets, reusing
 //   ones already on the board, plus a test plan: what to play, how to reach it, what to judge). When
@@ -61,14 +62,29 @@ const LEVELS = ['L0 Greybox', 'L1 Functional', 'L2 Polished', 'L3 Ship'];
 const must = (v, msg, status = 400) => { if (!v) throw Object.assign(new Error(msg), { status }); return v; };
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
 const busy = new Set();
+const MAX_GOALS = 4; // active goals per track
 
+// A track's active goals, oldest first (older games kept one goal in t.goal).
+function goalsIn(t) {
+  if (!t) return [];
+  if (!Array.isArray(t.goals)) { t.goals = t.goal ? [t.goal] : []; delete t.goal; }
+  return t.goals;
+}
+export const trackGoals = goalsIn;
 function state(game) {
   const p = (game.pipeline ||= { on: true, tracks: {}, cycleSize: 6 });
-  for (const t of TRACKS) p.tracks[t.id] ||= { review: t.id === 'tech' ? 'auto' : 'director', goal: null, done: [] };
+  for (const t of TRACKS) p.tracks[t.id] ||= { review: t.id === 'tech' ? 'auto' : 'director', goals: [], done: [] };
+  for (const t of Object.values(p.tracks)) goalsIn(t);
   return p;
 }
-const goalOf = (game, id) => { const p = state(game); return Object.values(p.tracks).map((t) => t.goal).find((g) => g?.id === id) || null; };
-export const activeGoals = (game) => (game?.pipeline?.on === false ? [] : Object.values(game?.pipeline?.tracks || {}).map((t) => t.goal).filter((g) => g && g.status === 'active'));
+const goalOf = (game, id) => { const p = state(game); return Object.values(p.tracks).flatMap(goalsIn).find((g) => g?.id === id) || null; };
+export const activeGoals = (game) => (game?.pipeline?.on === false ? [] : Object.values(game?.pipeline?.tracks || {}).flatMap(goalsIn).filter((g) => g && g.status === 'active'));
+// Takes a goal off its track's active list and files it under done.
+function retire(game, goal) {
+  const t = state(game).tracks[goal.track];
+  t.goals = goalsIn(t).filter((g) => g.id !== goal.id);
+  t.done.push(goal);
+}
 export const active = (game) => activeGoals(game).length > 0;
 const cycleOf = (goal) => goal?.cycles?.at(-1) || null;
 function post(game, text, attachments = []) { orch.feedPost(game.id, { kind: 'system', from: 'Pipeline', text, ...(attachments.length ? { attachments } : {}) }); }
@@ -93,7 +109,7 @@ export const claimOk = (game, t) => !heldBy(game, t);
 export function agentNote(game) {
   const goals = activeGoals(game);
   if (!goals.length) return '';
-  return `[Pipeline: the director works one goal at a time per track and judges each cycle by playing its build. Current: ${goals.map((g) => `${g.track} "${g.title}" (to ${LEVELS[g.loq]}, cycle ${cycleOf(g)?.n || 1})`).join('; ')}. Do your ticket for that goal and nothing beyond it: no extra features, no polish past ${goals.map((g) => LEVELS[g.loq]).join('/')}. Keep the build playable, and say in your report how the director reaches and tests your change in the build (menu path, key, gym link).]\n\n`;
+  return `[Pipeline: the director works goal by goal per track (sometimes two side by side) and judges each cycle by playing its build. Current: ${goals.map((g) => `${g.track} "${g.title}" (to ${LEVELS[g.loq]}, cycle ${cycleOf(g)?.n || 1})`).join('; ')}. Do your ticket for that goal and nothing beyond it: no extra features, no polish past ${goals.map((g) => LEVELS[g.loq]).join('/')}. Keep the build playable, and say in your report how the director reaches and tests your change in the build (menu path, key, gym link).]\n\n`;
 }
 
 // ---------------------------------------------------------------------------
@@ -103,19 +119,20 @@ export function setGoal(gameId, body = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
   const p = state(game);
   const track = must(p.tracks[body.track] && body.track, 'Pick a track.');
-  const cur = p.tracks[track].goal;
-  must(!cur || cur.status !== 'active' || body.replace, `${TRACKS.find((t) => t.id === track).label} already has a goal: "${cur?.title}". Mark it hit or stop it first.`);
-  if (cur?.status === 'active') { cur.status = 'stopped'; p.tracks[track].done.push(cur); }
+  const cur = goalsIn(p.tracks[track]).filter((g) => g.status === 'active');
+  if (body.replace) for (const g of cur) { g.status = 'stopped'; retire(game, g); }
+  else must(cur.length < MAX_GOALS, `${TRACKS.find((t) => t.id === track).label} already has ${cur.length} goals going. Hit or stop one first.`);
   const secs = (body.sectionIds || []).filter((id) => gddtree.isNode(game, id));
   const goal = {
     id: uid('goal'), track, title: must(String(body.title || '').trim(), 'Name the goal.').slice(0, 140),
     text: String(body.text || '').trim().slice(0, 4000), loq: Math.max(0, Math.min(3, Number(body.loq) || 0)),
     sectionIds: secs, status: 'active', createdAt: Date.now(), cycles: [],
   };
-  p.tracks[track].goal = goal;
+  p.tracks[track].goals.push(goal);
   p.tracks[track].suggestion = null;
   save(); changed();
-  post(game, `New ${track} goal: "${goal.title}" (to ${LEVELS[goal.loq]}). Planning cycle 1. Until the goal is hit, only its cycle's tickets are worked.`);
+  const beside = cur.length && !body.replace ? ` It runs beside ${cur.map((g) => `"${g.title}"`).join(' and ')}.` : '';
+  post(game, `New ${track} goal: "${goal.title}" (to ${LEVELS[goal.loq]}). Planning cycle 1.${beside} Until a goal is hit, only its cycles' tickets are worked.`);
   planCycle(game, goal);
   return goal;
 }
@@ -125,7 +142,13 @@ export function updateTrack(gameId, track, body = {}) {
   const t = must(state(game).tracks[track], 'Unknown track');
   if (body.review) t.review = body.review === 'auto' ? 'auto' : 'director';
   if (body.stage) { const tr = TRACKS.find((x) => x.id === track); if (tr.stages.some((s) => s.id === body.stage)) { t.stage = body.stage; t.suggestion = null; post(game, `${tr.label} moves to ${stageOf(tr, t).label}.`); } }
-  if (body.stop && t.goal) { t.goal.status = 'stopped'; t.done.push(t.goal); post(game, `${track} goal "${t.goal.title}" stopped.`); t.goal = null; }
+  if (body.stop) {
+    const g = goalsIn(t).find((x) => x.id === body.goalId) || (!body.goalId && goalsIn(t).length === 1 ? goalsIn(t)[0] : null);
+    must(g, 'Which goal?');
+    g.status = 'stopped';
+    retire(game, g);
+    post(game, `${track} goal "${g.title}" stopped.`);
+  }
   save(); changed();
   setTimeout(() => orch.wakeIdle(game.id), 300);
   return publicPipeline(game);
@@ -178,6 +201,7 @@ ${stageOf(tr, t) ? `The track is at the ${stageOf(tr, t).label} stage: ${stageOf
 The GDD: ${files.join(', ') || '(none found)'}. Read it, and the code, to see what exists.
 ${game.roadmap?.features?.length ? `Its sections and subsections (ids for sectionIds):\n${gddtree.outline(game)}` : ''}
 Goals already hit on this track:\n${done || '(none)'}
+${goalsIn(t).length ? `Goals in progress on this track (suggest a different one the director can run beside them, such as the next level; don't repeat them):\n${goalsIn(t).map((g) => `- ${g.title} (${LEVELS[g.loq]}, cycle ${cycleOf(g)?.n || 1})`).join('\n')}\n` : ''}
 The director's recent notes, newest last:\n${notes || '(none)'}${jungledocs.forRun(game).text}`,
     });
     if (result) recordUsage({ account: acct, gameId: game.id, kind: 'pipeline-suggest', result });
@@ -253,7 +277,7 @@ function planCycle(game, goal, { notes = '', media = [] } = {}) {
       prompt: `${game.subdir ? `This game's own folder is ${game.subdir}/.\n\n` : ''}Plan cycle ${n} of the ${goal.track} goal for "${game.name}":
 "${goal.title}" to ${LEVELS[goal.loq]}. ${goal.text}
 ${secs ? `\nThe GDD parts it covers (give each new ticket the id of the part it develops):\n${secs}\n` : ''}${stage ? `\nThe ${tr.label.toLowerCase()} track is at the ${stage.label} stage: ${stage.hint}\n` : ''}
-A cycle is a small batch of work (at most ${size} tickets) that ends in a build the director plays. Pick the next steps toward the goal that make the biggest visible difference in the build, smallest first. Reuse open tickets below that fit as they are (by number); add new ones only for what's missing. Nothing beyond the goal or past ${LEVELS[goal.loq]}. Every ticket says how the director reaches and checks it in the build.${DELIVER[goal.track] ? `\n${DELIVER[goal.track]}` : ''}
+${activeGoals(game).filter((g) => g.id !== goal.id).length ? `Other goals are being worked at the same time: ${activeGoals(game).filter((g) => g.id !== goal.id).map((g) => `${g.track} "${g.title}"`).join('; ')}. Keep this cycle to its own goal, and don't duplicate their tickets.\n` : ''}A cycle is a small batch of work (at most ${size} tickets) that ends in a build the director plays. Pick the next steps toward the goal that make the biggest visible difference in the build, smallest first. Reuse open tickets below that fit as they are (by number); add new ones only for what's missing. Nothing beyond the goal or past ${LEVELS[goal.loq]}. Every ticket says how the director reaches and checks it in the build.${DELIVER[goal.track] ? `\n${DELIVER[goal.track]}` : ''}
 When a system is easier to judge on its own than inside the whole game, one ticket can build a gym for it: a page in the build (for a web game, gyms/<name>.html) that loads straight into that system with live tuning controls and readouts, and the test plan links it.
 Then write the test plan the director follows on the build (how to get there, keys, gym links, what to try${DELIVER[goal.track] ? ', what to look at or listen to on the card' : ''}) and what decides whether the goal is hit. Where a part it changes is connected to other systems (see "Connected" above), end the plan with a step that checks the neighbours: a stretch of play where the changed system and the ones it feeds or pulls against meet. The director plays the BUILT game from Ballast's Play button, not a dev server: never tell them to run npm or any command. For a web game, name pages and options as paths inside the build written in backticks, e.g. \`tunnel.html?play&survival=fast\` (they become links to the build).
 
@@ -323,9 +347,7 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
       if ((f.base ?? -1) < goal.loq) roadmap.update(game.id, { feature: { id: f.id, base: goal.loq } });
     }
     gddtree.markHit(game, goal.sectionIds, goal.loq);
-    const t = state(game).tracks[goal.track];
-    t.done.push(goal);
-    t.goal = null;
+    retire(game, goal);
     post(game, `${auto ? 'Passed' : 'Hit'}: "${goal.title}" at ${LEVELS[goal.loq]} after ${goal.cycles.length} cycle${goal.cycles.length > 1 ? 's' : ''}.${notes && !auto ? ` ${notes}` : ''} Set the next ${goal.track} goal on the Pipeline tab.`, media);
   } else {
     must(notes || media.length, 'Say what to change for the next cycle (or attach what you saw).');
@@ -385,20 +407,22 @@ export function retryCycle(gameId, goalId, { fix = false } = {}) {
 export function publicPipeline(game) {
   const p = state(game);
   const tasks = db.tasks.filter((t) => t.gameId === game.id);
-  const track = (tr) => {
-    const t = p.tracks[tr.id];
-    const g = t.goal;
+  const goalView = (g) => {
     const c = cycleOf(g);
     const mine = c ? c.taskIds.map((id) => tasks.find((x) => x.id === id)).filter(Boolean) : [];
     const media = c ? db.artifacts.filter((a) => a.gameId === game.id && a.taskId && c.taskIds.includes(a.taskId)).slice(-24).map((a) => ({ id: a.id, gameId: a.gameId, title: a.title, kind: a.kind, entry: a.entry, description: clip(a.description, 200) })) : [];
     return {
-      ...tr, review: t.review, suggestion: t.suggestion || null, stage: stageOf(tr, t)?.id || null,
+      ...g, planning: busy.has(`${game.id}:plan:${g.id}`),
+      cycle: c && { ...c, tickets: mine.map((x) => ({ id: x.id, num: x.num, title: x.title, status: x.status, claimedBy: x.claimedBy ? orch.getAgent(x.claimedBy)?.name : null, part: x.subId || x.featureId ? gddtree.nameOf(game, x.subId || x.featureId) : null })), media, build: c.buildId ? db.builds.find((b) => b.id === c.buildId) || null : null },
+    };
+  };
+  const track = (tr) => {
+    const t = p.tracks[tr.id];
+    return {
+      ...tr, review: t.review, suggestion: t.suggestion || null, stage: stageOf(tr, t)?.id || null, maxGoals: MAX_GOALS,
       deptPending: tasks.filter((x) => x.discipline === tr.dept && x.review?.state === 'pending').length,
       done: t.done.slice(-8).reverse().map((x) => ({ id: x.id, title: x.title, loq: x.loq, status: x.status, cycles: x.cycles.length, at: x.hitAt || x.createdAt })),
-      goal: g && {
-        ...g, planning: busy.has(`${game.id}:plan:${g.id}`),
-        cycle: c && { ...c, tickets: mine.map((x) => ({ id: x.id, num: x.num, title: x.title, status: x.status, claimedBy: x.claimedBy ? orch.getAgent(x.claimedBy)?.name : null, part: x.subId || x.featureId ? gddtree.nameOf(game, x.subId || x.featureId) : null })), media, build: c.buildId ? db.builds.find((b) => b.id === c.buildId) || null : null },
-      },
+      goals: goalsIn(t).map(goalView),
     };
   };
   const goals = activeGoals(game);
@@ -409,9 +433,11 @@ export function publicPipeline(game) {
 export function init() {
   for (const g of db.games) for (const t of Object.values(g.pipeline?.tracks || {})) {
     if (t.suggestion?.status === 'thinking') t.suggestion = { status: 'error', error: 'Ballast restarted while thinking. Ask again.' };
-    const c = cycleOf(t.goal);
-    if (c?.status === 'planning') Object.assign(c, { status: 'error', error: 'Ballast restarted while planning. Plan it again.' });
-    if (c?.status === 'building-game') c.status = 'building';
+    for (const goal of goalsIn(t)) {
+      const c = cycleOf(goal);
+      if (c?.status === 'planning') Object.assign(c, { status: 'error', error: 'Ballast restarted while planning. Plan it again.' });
+      if (c?.status === 'building-game') c.status = 'building';
+    }
   }
   // Every 30 s: a cycle whose tickets are all done (or blocked, with at least one done) gets built.
   setInterval(() => {

@@ -10,6 +10,9 @@
 //   train no skill, skills tested before they're taught, challenge spikes. Claude sees those checks.
 // - It carries on: into a game's GDD (a normal GDD draft, reviewed and accepted as usual), into a
 //   new game's brief, or out as Markdown.
+// - It also comes back from a GDD: a game that already has one gets its design worked out from it
+//   (Claude's changes applied straight away, Undo takes them back), and kept in step each time a new
+//   GDD version is accepted, so the design and the GDD stay one source of truth.
 // Stored in ~/.ballast/designs/<id>/: design.json (the design and its conversation), history.json
 // (snapshots for undo).
 import fs from 'node:fs';
@@ -19,6 +22,7 @@ import { bus, changed } from './bus.mjs';
 import * as claude from './claude.mjs';
 import * as orch from './orchestrator.mjs';
 import * as gddedit from './gddedit.mjs';
+import * as gddrev from './gddreview.mjs';
 import * as roadmap from './roadmap.mjs';
 import * as gddtree from './gddtree.mjs';
 import * as pipeline from './pipeline.mjs';
@@ -107,7 +111,7 @@ export function publicDesign(id) {
   return {
     ...d, seen: undefined, checks: checks(d), busy: busy.has(id), live: live.get(id) || null,
     production: publicProduction(d), prodBusy: busy.has(`${id}:prod`) || busy.has(`${id}:after`),
-    game: g ? { id: g.id, name: g.name, hasGdd: !!g.gdd?.versions?.length } : null,
+    game: g ? { id: g.id, name: g.name, hasGdd: !!g.gdd?.versions?.length, gddVersion: gddVersionOf(g), canInfer: hasGdd(g) } : null,
     undo: readHistory(id).at(-1)?.label || null,
     defaultModel: db.settings.designModel || 'opus',
     subtypes: Object.entries(SUBTYPES).map(([name, s]) => ({ name, type: FAMILY[s.family], gist: s.gist })),
@@ -547,15 +551,17 @@ const CHANGE = {
   },
 };
 
-const REPLY_SCHEMA = {
+const replySchema = (max = 24) => ({
   type: 'object',
   required: ['changes'],
   properties: {
     reply: { type: 'string', description: 'Only if you did not already write your reply as message text before this.' },
-    changes: { type: 'array', maxItems: 24, items: CHANGE, description: 'Concrete changes to the design you propose, or that record what the director decided. Each becomes a button; nothing changes until they apply it. Empty when the exchange decided nothing concrete.' },
+    changes: { type: 'array', maxItems: max, items: CHANGE, description: 'Concrete changes to the design you propose, or that record what the director decided. Each becomes a button; nothing changes until they apply it. Empty when the exchange decided nothing concrete.' },
     resolves: { type: 'array', items: { type: 'string' }, description: 'Ids of open questions this exchange settled.' },
   },
-};
+});
+const REPLY_SCHEMA = replySchema();
+const GDD_MAX = 90; // changes one GDD read may make
 
 const FRAMEWORKS = `Bartle's player types, as the design target. Achievers want goals and visible progress (Planners pursue long goals deliberately; Opportunists take what chances come). Explorers want to understand and discover (Scientists experiment methodically; Hackers poke for surprises and secrets). Socializers want people (Networkers meet new ones; Friends play with people they know). Killers want to act on other players (Politicians with forethought: reputation, alliances; Griefers for the immediate reaction). The types interact: Killers drive Socializers and Achievers away unless the design contains them (opt-in conflict, protected progress, safe spaces); Achievers need goals others can see; Explorers are the most self-sufficient but need depth that rewards understanding; Socializers need reasons to talk and to come back together. A mix is fine when it's deliberate: one type leads, and the design says how the others are kept.
 
@@ -623,7 +629,7 @@ export function say(id, { text = '' } = {}) {
   return { ok: true, account: acct.name };
 }
 
-async function reply(d, acct, a, prompt) {
+async function reply(d, acct, a, prompt, { max = 24, dirs = [] } = {}) {
   const game = d.gameId ? orch.getGame(d.gameId) : null;
   const folder = game?.repoPath ? (game.subdir ? path.join(game.repoPath, game.subdir) : game.repoPath) : null;
   const sysFile = path.join(paths.tmp, `design-${d.id}.md`);
@@ -639,8 +645,8 @@ async function reply(d, acct, a, prompt) {
       '--include-partial-messages', '--append-system-prompt-file', sysFile,
       '--model', d.model || db.settings.designModel || 'opus',
       '--tools', 'Read,Glob,Grep,WebSearch,WebFetch', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch',
-      ...(gddDir ? ['--add-dir', gddDir] : []),
-      '--json-schema', JSON.stringify(REPLY_SCHEMA),
+      ...(gddDir ? ['--add-dir', gddDir] : []), ...dirs.filter((x) => x && x !== gddDir).flatMap((x) => ['--add-dir', x]),
+      '--json-schema', JSON.stringify(max === 24 ? REPLY_SCHEMA : replySchema(max)),
     ],
     prompt,
     onMessage: (m) => {
@@ -655,7 +661,7 @@ async function reply(d, acct, a, prompt) {
   must(body, result?.is_error ? clip(result.result, 300) || 'Claude returned an error.' : (stderr || `claude exited with ${code}`).trim().split('\n').slice(-2).join(' ').slice(0, 300));
   a.text = body;
   a.cost = result?.total_cost_usd || 0;
-  a.changes = (out.changes || []).filter((c) => c && c.op).slice(0, 24).map((c) => {
+  a.changes = (out.changes || []).filter((c) => c && c.op).slice(0, max).map((c) => {
     const { summary, ...op } = c;
     return { id: uid('c'), summary: one(summary || op.op, 140), op, status: 'pending' };
   });
@@ -664,6 +670,75 @@ async function reply(d, acct, a, prompt) {
   d.seen = contentOf(d);
   a.status = 'done';
 }
+
+// ---------------------------------------------------------------------------
+// From the GDD
+
+const gddVersionOf = (game) => game?.gdd?.versions?.at(-1)?.v || 0;
+const hasGdd = (game) => !!(gddVersionOf(game) || game?.roadmap?.features?.length || game?.gddReview?.files?.length);
+
+// The game's design, worked out from its GDD (made and attached if it has none yet).
+export function fromGdd(gameId) {
+  const game = must(orch.getGame(gameId), 'Unknown game');
+  must(hasGdd(game), `${game.name} has no GDD to work from yet.`);
+  let d = list({ gameId }).map((x) => get(x.id))[0];
+  if (!d) { d = blank({ name: `${game.name} design`, gameId }); cache.set(d.id, d); write(d); }
+  must(!busy.has(d.id), 'Claude is still answering on this design.', 409);
+  syncFromGdd(d);
+  return publicDesign(d.id);
+}
+
+// One turn of Claude reading the GDD and changing the design to match; its changes are applied.
+function syncFromGdd(d) {
+  const game = d.gameId && orch.getGame(d.gameId);
+  if (!game || busy.has(d.id)) return false;
+  const acct = pickAccount();
+  if (!acct) { d.gddSync = { status: 'error', error: 'No logged-in account has usage free right now.', at: Date.now() }; write(d, { touch: false }); return false; }
+  const v = gddVersionOf(game);
+  const was = d.fromGdd?.v;
+  const empty = !d.pitch.oneLine && !d.loops.length && !d.mechanics.length && !d.skills.length;
+  const text = empty || !d.fromGdd
+    ? `Work this design out from ${game.name}'s GDD${v ? ` (v${v})` : ''}. Read all of it, then fill in the pitch, the target players, the loops, the mechanics, the skills and which mechanics train them, and the progression beats in play order, as the GDD describes them. Where the GDD is silent or vague, add an open question rather than invent. Keep what's already in the design where the GDD agrees with it.`
+    : `${game.name}'s GDD has moved on (v${was || '?'} → v${v}). Bring the design in step with it: change what the GDD changed, add what it added, remove what it cut. Keep the director's own edits unless the GDD now contradicts them, and say which ones it does.`;
+  const q = { id: uid('m'), role: 'director', auto: true, text, at: Date.now() };
+  const a = { id: uid('m'), role: 'claude', text: '', at: Date.now(), status: 'thinking', account: acct.name, changes: [] };
+  d.chat.push(q, a);
+  d.chat = d.chat.slice(-300);
+  d.gddSync = { status: 'running', at: Date.now(), v };
+  busy.add(d.id);
+  write(d);
+  (async () => {
+    const { files } = await gddrev.pullLatest(game).catch(() => ({ files: [] }));
+    const where = files.length ? `\n\nThe GDD, as plain text: ${files.join(', ')}.` : gddedit.currentFile(game) ? `\n\nThe GDD: ${gddedit.currentFile(game)}.` : '';
+    const prompt = `${turnPrompt(d, text)}${where}\nThis is Ballast keeping the design in step with the GDD, not the director talking: your changes are applied straight away (the director can undo them), so make every one the GDD supports. Write a short reply: what you filled in or changed, and the open questions that matter most.`;
+    await reply(d, acct, a, prompt, { max: GDD_MAX, dirs: [gddrev.gddDirOf(game)] });
+    if (a.changes.length) applyChanges(d.id, a.id);
+    d.seen = contentOf(d); // what Claude applied isn't the director's hand edits
+    d.fromGdd = { v, at: Date.now() };
+    d.gddSync = { status: 'done', at: Date.now(), v, applied: a.changes.filter((c) => c.status === 'applied').length, failed: a.changes.filter((c) => c.status === 'failed').length };
+  })().catch((err) => {
+    Object.assign(a, { status: 'error', error: true, text: `Couldn't work it out from the GDD: ${err.message}` });
+    d.gddSync = { status: 'error', error: err.message, at: Date.now(), v };
+  }).finally(() => {
+    busy.delete(d.id);
+    live.delete(d.id);
+    if (a.status === 'thinking') a.status = 'done';
+    a.at = Date.now();
+    write(d);
+  });
+  return true;
+}
+
+// A new GDD version: designs kept from the GDD catch up (unless the design itself wrote it).
+gddedit.acceptHooks.push((game, gd) => {
+  for (const x of list({ gameId: game.id })) {
+    const d = get(x.id);
+    if (!d.fromGdd) continue;
+    const ours = d.sent?.some((s) => s.draftId === gd.id) || d.production?.draftId === gd.id;
+    if (ours) { d.fromGdd = { v: gddVersionOf(game), at: Date.now() }; write(d, { touch: false }); continue; }
+    syncFromGdd(d);
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Carrying it on
@@ -843,7 +918,8 @@ async function afterAccept(d, game) {
     } else if (!game.roadmap?.features?.length) pstep(d, 'tree', { status: 'skipped', note: 'No sections to split yet.' });
     // A suggested first gameplay goal. Only a suggestion: the director sets it on the Pipeline tab.
     const track = game.pipeline?.tracks?.gameplay;
-    if (track?.goal?.status === 'active') pstep(d, 'suggest', { status: 'skipped', note: `Gameplay already has a goal: "${track.goal.title}".` });
+    const going = pipeline.trackGoals(track).filter((g) => g.status === 'active');
+    if (going.length) pstep(d, 'suggest', { status: 'skipped', note: `Gameplay already has a goal: "${going[0].title}".` });
     else if (!game.repoPath) pstep(d, 'suggest', { status: 'skipped', note: 'The game has no folder yet.' });
     else {
       pstep(d, 'suggest', { status: 'running' });
@@ -902,8 +978,12 @@ gddedit.acceptHooks.push((game, gd) => {
 });
 
 export function initProduction() {
+  let wait = 20e3;
   for (const x of list()) {
     const d = get(x.id);
+    if (d.gddSync?.status === 'running') { d.gddSync = { ...d.gddSync, status: 'error', error: 'Ballast restarted while reading the GDD.' }; write(d, { touch: false }); }
+    const game = d.gameId && orch.getGame(d.gameId);
+    if (d.fromGdd && game && (game.status || 'active') === 'active' && gddVersionOf(game) > (d.fromGdd.v || 0)) { setTimeout(() => syncFromGdd(get(d.id)), wait).unref?.(); wait += 60e3; }
     const p = d.production;
     if (!p) continue;
     if (p.stage === 'checking') Object.assign(p, { stage: 'checked', check: { ...p.check, claude: { status: 'error', error: 'Ballast restarted during the check. Check again.' } } });
