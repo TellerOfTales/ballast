@@ -6660,6 +6660,7 @@ function dxBar(g) {
     <button class="small${DX.noting ? ' active' : ''}" data-act="dx-note" title="Leave a note: the game freezes and lets go of the mouse; click what it's about (or press \` in the game)">✎ Note <kbd>\`</kbd></button>
     <button class="small" data-act="dx-reload" title="Load the page again">Reload</button>
     <span class="dx-flash" id="dx-flash">${esc(DX.flash)}</span>
+    ${s?.sync?.behind ? `<button class="small dx-behind" data-act="dx-refresh" title="${esc(dxSyncText(s.sync))} Click to bring it in now.">${s.sync.behind} new from the game</button>` : ''}
     <span style="flex:1"></span>
     ${DX.errors.length ? `<button class="small dx-err" data-act="dx-errors" title="Errors the game reported">${DX.errors.length} error${DX.errors.length === 1 ? '' : 's'}</button>` : ''}
     ${sp ? `<span class="hint dx-spend" title="Directing today: notes, tokens and cost. Agents working now: Direct agents + Ballast's other agents.">Today ${sp.today.notes} note${sp.today.notes === 1 ? '' : 's'} · ${dxNum(sp.today.tokens)} tokens · ${dxMoney(sp.today.cost)} · ${sp.directWorking + sp.agentsWorking} agent${sp.directWorking + sp.agentsWorking === 1 ? '' : 's'} working</span>` : ''}`;
@@ -6979,6 +6980,13 @@ function dxScene(g) {
     <div class="dx-outline">${nodes.slice(0, 800).map((n) => `<a href="#" class="${p?.uuid === n.u ? 'sel' : ''}${n.v ? '' : ' off'}" style="padding-left:${6 + Math.min(n.d, 8) * 12}px" data-act="dx-select" data-uuid="${n.u}" title="${esc(n.t)}${n.k ? ` · ${n.k} children` : ''}">${esc(n.n)}</a>`).join('')}</div>`;
 }
 
+// Keeping up with the game's own branch: the server brings new work in by itself when it can.
+function dxSyncText(y) {
+  if (!y) return "Keeps up with the game's latest work by itself while it runs.";
+  if (y.behind) return `${y.behind} new change${y.behind === 1 ? '' : 's'} from the game waiting: not brought in yet because ${esc(y.why || 'it was busy')}.`;
+  return `Up to date with the game${y.tookAt ? ` · brought in ${y.took} change${y.took === 1 ? '' : 's'} ${ago(y.tookAt)}` : ''}. It keeps up by itself while it runs.`;
+}
+
 function dxAgents(g) {
   const d = dxD(g), sp = DX.spend, s = DX.status;
   const sessions = d.sessions.filter((x) => !x.closed).sort((a, b) => (b.turns.at(-1)?.at || b.createdAt) - (a.turns.at(-1)?.at || a.createdAt));
@@ -6991,6 +6999,7 @@ function dxAgents(g) {
     <div class="card"><b>The pass</b> <span class="hint">(branch ballast/direct)</span>
       <div class="hint">${ch.length ? `${ch.length} file${ch.length === 1 ? '' : 's'} changed and not kept: ${ch.slice(0, 8).map((c) => esc(c.file)).join(', ')}${ch.length > 8 ? '…' : ''}` : 'Nothing changed since the last keep.'}</div>
       <div class="hint">${unsent.length ? `${unsent.length} kept commit${unsent.length === 1 ? '' : 's'} not in the game yet.` : 'Everything kept is in the game.'}</div>
+      <div class="hint">${dxSyncText(s?.sync)}</div>
       <div class="dx-btns"><button class="small primary" data-act="dx-keep"${ch.length ? '' : ' disabled'}>Keep</button><button class="small" data-act="dx-discard"${ch.length ? '' : ' disabled'}>Discard</button><button class="small" data-act="dx-send"${unsent.length && !ch.length ? '' : ' disabled'} title="Push the kept pass as a branch and put a ticket on the board to merge it">Send to the game</button><button class="small" data-act="dx-refresh" title="Bring the game's latest work into this copy">Bring in latest</button></div></div>
     ${sessions.map((x) => `<div class="dx-item${DX.focus?.agent === x.id ? ' open' : ''}">
       <div class="dx-row" data-act="dx-agent" data-id="${x.id}"><b>${esc(x.title)}</b> <span class="hint">${x.kind} · ${esc(x.model)}${x.account ? ` · ${esc(x.account)}` : ''} · ${dxNum(x.tokens)} tokens · ${dxMoney(x.cost)}</span> ${dxAgentPill(x)}</div>

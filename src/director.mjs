@@ -178,6 +178,7 @@ async function startOnce(gameId) {
   setStage(game, { state: 'starting', why: '', since: Date.now(), wanted: true });
   try {
     const proj = await prepare(game);
+    await catchUp(game).catch(() => {});
     const port = await freePort();
     fs.writeFileSync(path.join(proj, CONFIG), configText(port, warmFiles(game)));
     const vite = path.join(proj, 'node_modules', 'vite', 'bin', 'vite.js');
@@ -222,7 +223,7 @@ export async function status(gameId) {
   const game = getGame(gameId);
   const d = D(game);
   const { error: _old, ...stage } = d.stage;
-  return { ...stage, log: stages.get(game.id)?.log.slice(-30) || [], pages: pages(game), support: support(game), changes: await changes(game).catch(() => []), unsent: await unsent(game).catch(() => []), worktree: wtReady(game) ? worktree(game) : null };
+  return { ...stage, log: stages.get(game.id)?.log.slice(-30) || [], pages: pages(game), support: support(game), changes: await changes(game).catch(() => []), unsent: await unsent(game).catch(() => []), worktree: wtReady(game) ? worktree(game) : null, sync: d.sync || null };
 }
 
 export function setPage(gameId, { page }) {
@@ -871,9 +872,50 @@ export async function refresh(gameId) {
   const wt = worktree(game);
   if (game.runner === 'cloud') await git.git(game.repoPath, ['fetch', '--no-tags', '--quiet', 'origin', game.baseBranch || 'main']);
   const base = await baseRef(game);
+  const behind = await behindBy(game, base);
   try { await git.git(wt, ['merge', '--no-edit', '-q', base]); }
   catch (err) { await git.git(wt, ['merge', '--abort']).catch(() => {}); throw Object.assign(new Error(`The latest ${base} doesn't merge cleanly with the kept pass: send the pass to the game first. (${clip(err.message, 200)})`), { status: 409 }); }
+  setSync(game, { behind: 0, why: '', ...(behind ? { took: behind, tookAt: Date.now() } : {}) });
   return { ok: true, head: await git.head(wt) };
+}
+
+// Keeping up with the game: the copy takes in the base branch's new work by itself, when the game starts
+// and every couple of minutes while it runs, whenever that can be done cleanly: nothing unkept in front
+// of the director, no note being worked on, and no conflict with the kept pass. Otherwise it says how
+// much is waiting and why, and "Bring in latest" (or sending the pass) settles it.
+const SYNC_EVERY = 2 * 60 * 1000;
+const syncing = new Set();
+const behindBy = (game, base) => git.git(worktree(game), ['rev-list', '--count', `HEAD..${base}`]).then((n) => Number(n) || 0, () => 0);
+function setSync(game, patch) {
+  D(game).sync = { ...D(game).sync, ...patch, checkedAt: Date.now() };
+  save(); changed();
+}
+function busy(game) {
+  const d = D(game);
+  return d.sessions.some((s) => s.status === 'working' || s.queue?.length) || d.notes.some((n) => ['working', 'queued'].includes(n.status));
+}
+async function catchUp(game) {
+  if (!wtReady(game) || syncing.has(game.id)) return;
+  syncing.add(game.id);
+  try {
+    if (game.runner === 'cloud') await git.git(game.repoPath, ['fetch', '--no-tags', '--quiet', 'origin', game.baseBranch || 'main']).catch(() => {});
+    const base = await baseRef(game);
+    const behind = await behindBy(game, base);
+    if (!behind) return setSync(game, { behind: 0, why: '' });
+    const why = (await changes(game)).length ? 'there are unkept changes in front of you' : busy(game) ? 'a note is being worked on' : '';
+    if (why) return setSync(game, { behind, why });
+    const wt = worktree(game);
+    // A clash is found without touching the files the dev server is serving.
+    const clean = await git.git(wt, ['merge-tree', '--write-tree', 'HEAD', base]).then(() => true, () => false);
+    if (!clean) return setSync(game, { behind, why: 'it clashes with the kept pass (send the pass to the game first)' });
+    try {
+      await git.git(wt, ['merge', '--no-edit', '-q', base]);
+      setSync(game, { behind: 0, why: '', took: behind, tookAt: Date.now() });
+    } catch {
+      await git.git(wt, ['merge', '--abort']).catch(() => {});
+      setSync(game, { behind, why: "it clashes with the kept pass (send the pass to the game first)" });
+    }
+  } finally { syncing.delete(game.id); }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -919,6 +961,9 @@ export async function init() {
     if (wanted && enabled(game)) setTimeout(() => start(game.id).catch(() => {}), 4000);
   }
   save();
+  setInterval(() => {
+    for (const game of db.games) if (game.direct?.stage?.state === 'running' && stages.has(game.id)) catchUp(game).catch(() => {});
+  }, SYNC_EVERY).unref();
   const bye = () => { for (const [, st] of stages) claude.killTree(st.proc); for (const [, c] of running) claude.killTree(c); };
   process.on('exit', bye);
 }
