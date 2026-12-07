@@ -189,7 +189,7 @@ export function suggest(gameId, track) {
     const acct = must(account(), 'No account free.');
     const { files } = await gdd.pullLatest(game).catch(() => ({ files: [] }));
     const tr = TRACKS.find((x) => x.id === track);
-    const done = t.done.filter((g) => g.status === 'hit').map((g) => `- ${g.title} (${LEVELS[g.loq]})`).join('\n');
+    const done = t.done.filter((g) => ['hit', 'settled'].includes(g.status)).map((g) => `- ${g.title} (${g.status === 'hit' ? LEVELS[g.loq] : `stopped short of ${LEVELS[g.loq]}: the director is happy with it for now, so don't suggest polishing it further`})`).join('\n');
     const notes = orch.readFeed(game.id, 2000).filter((e) => e.kind === 'note' && e.source !== 'answer').slice(-12).map((e) => `- ${clip(e.text, 500)}`).join('\n');
     const { result } = await claude.runQuick({
       account: acct,
@@ -200,7 +200,7 @@ ${stageOf(tr, t) ? `The track is at the ${stageOf(tr, t).label} stage: ${stageOf
 
 The GDD: ${files.join(', ') || '(none found)'}. Read it, and the code, to see what exists.
 ${game.roadmap?.features?.length ? `Its sections and subsections (ids for sectionIds):\n${gddtree.outline(game)}` : ''}
-Goals already hit on this track:\n${done || '(none)'}
+Goals already hit (or stopped at a point the director is happy with) on this track:\n${done || '(none)'}
 ${goalsIn(t).length ? `Goals in progress on this track (suggest a different one the director can run beside them, such as the next level; don't repeat them):\n${goalsIn(t).map((g) => `- ${g.title} (${LEVELS[g.loq]}, cycle ${cycleOf(g)?.n || 1})`).join('\n')}\n` : ''}
 The director's recent notes, newest last:\n${notes || '(none)'}${jungledocs.forRun(game).text}`,
     });
@@ -333,7 +333,7 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
   const game = must(orch.getGame(gameId), 'Unknown game');
   const goal = must(goalOf(game, goalId), 'Unknown goal');
   const cycle = must(cycleOf(goal), 'No cycle yet.');
-  must(['hit', 'iterate'].includes(v), 'Hit or iterate?');
+  must(['hit', 'settle', 'iterate'].includes(v), 'Hit, stopping point or iterate?');
   notes = String(notes || '').trim().slice(0, 6000);
   const dir = path.resolve(attachmentsDir(game.id)) + path.sep;
   const media = (Array.isArray(attachments) ? attachments : []).slice(0, 12)
@@ -349,6 +349,14 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
     gddtree.markHit(game, goal.sectionIds, goal.loq);
     retire(game, goal);
     post(game, `${auto ? 'Passed' : 'Hit'}: "${goal.title}" at ${LEVELS[goal.loq]} after ${goal.cycles.length} cycle${goal.cycles.length > 1 ? 's' : ''}.${notes && !auto ? ` ${notes}` : ''} Set the next ${goal.track} goal on the Pipeline tab.`, media);
+  } else if (v === 'settle') {
+    // A stopping point: the director is happy with it as it is for now, but it hasn't reached the goal's
+    // level, so the level stays where it was and its parts are marked so nobody keeps polishing them.
+    goal.status = 'settled';
+    goal.hitAt = Date.now();
+    gddtree.markSettled(game, goal.sectionIds, goal.loq, goal.title);
+    retire(game, goal);
+    post(game, `Stopping point: "${goal.title}" after ${goal.cycles.length} cycle${goal.cycles.length > 1 ? 's' : ''}. The director is happy with it as it is for now. It hasn't reached ${LEVELS[goal.loq]}, so its level stays where it was, and nobody polishes it further unless the director asks.${notes ? ` ${notes}` : ''} Set the next ${goal.track} goal on the Pipeline tab.`, media);
   } else {
     must(notes || media.length, 'Say what to change for the next cycle (or attach what you saw).');
     post(game, `${goal.title}, cycle ${cycle.n}: iterate. ${notes ? `${notes}\n` : ''}Planning cycle ${cycle.n + 1} from your notes${media.length ? ` and ${media.length} attachment${media.length > 1 ? 's' : ''}${media.some((a) => video.isVideo(a.name)) ? ' (Claude watches the video first)' : ''}` : ''}.`, media);
@@ -357,7 +365,7 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
   save(); changed();
   setTimeout(() => orch.wakeIdle(game.id), 300);
   // Verdict notes often make choices the team asked about in the Inbox; close those too.
-  if (notes && !auto) inbox.settleFromFeedback(game.id, { label: `${v === 'hit' ? 'Hit' : 'Iterate'} verdict on "${goal.title.length > 70 ? `${goal.title.slice(0, 70).replace(/[\s,:;]+\S*$/, '')}…` : goal.title}" (cycle ${cycle.n})`, text: notes, context: `Pipeline goal: ${goal.title}\nCycle ${cycle.n}: ${cycle.summary || ''}` }).catch(() => {});
+  if (notes && !auto) inbox.settleFromFeedback(game.id, { label: `${{ hit: 'Hit', settle: 'Stopping point', iterate: 'Iterate' }[v]} verdict on "${goal.title.length > 70 ? `${goal.title.slice(0, 70).replace(/[\s,:;]+\S*$/, '')}…` : goal.title}" (cycle ${cycle.n})`, text: notes, context: `Pipeline goal: ${goal.title}\nCycle ${cycle.n}: ${cycle.summary || ''}` }).catch(() => {});
   return publicPipeline(game);
 }
 

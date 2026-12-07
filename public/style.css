@@ -1012,6 +1012,9 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .pipe-plan { margin: 8px 0; padding-left: 20px; font-size: 13px; }
 .pipe-plan li { margin: 3px 0; }
 .pipe-verdict textarea { width: 100%; }
+.pipe-verdict .row { flex-wrap: wrap; }
+.pipe-verdict .row button { white-space: nowrap; }
+.pipe-verdict button[value="settle"] { background: transparent; color: var(--accent); border-color: #7a5714; }
 .pipe-waiting { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; }
 .pipe-waiting li { padding: 4px 0; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
 

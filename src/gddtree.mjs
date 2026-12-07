@@ -83,7 +83,17 @@ export function describe(game, id, loq = null) {
 // Ids and names for prompts: every section, with its subsections and what each needs.
 export function outline(game) {
   const needs = (id) => { const n = links(game).filter((l) => l.from === id && l.kind === 'needs').map((l) => nameOf(game, l.to)); return n.length ? `; needs ${n.join(', ')}` : ''; };
-  return sections(game).map((f) => `- ${f.id} ${f.name} (now L${roadmap.levelOf(game, f)}${needs(f.id)})${(f.subs || []).map((s) => `\n  - ${s.id} ${s.name} (now ${s.base == null || s.base < 0 ? 'not started' : `L${s.base}`}${needs(s.id)})`).join('')}`).join('\n');
+  const settled = (n) => (n.settled ? `; the director is happy with it for now, short of L${n.settled.aim}: don't polish it further unless they ask` : '');
+  return sections(game).map((f) => `- ${f.id} ${f.name} (now L${roadmap.levelOf(game, f)}${needs(f.id)}${settled(f)})${(f.subs || []).map((s) => `\n  - ${s.id} ${s.name} (now ${s.base == null || s.base < 0 ? 'not started' : `L${s.base}`}${needs(s.id)}${settled(s)})`).join('')}`).join('\n');
+}
+
+// A pipeline goal covering these nodes stopped at a point the director is happy with for now: its level
+// doesn't go up, but the parts are marked so nobody keeps polishing them. A later hit clears the mark.
+export function markSettled(game, ids, loq, goalTitle) {
+  for (const id of ids) {
+    const n = nodeOf(game, id);
+    if (n) (n.sub || n.section).settled = { aim: loq, at: Date.now(), goal: goalTitle };
+  }
 }
 
 // A pipeline goal covering these nodes was hit at loq.
@@ -91,6 +101,7 @@ export function markHit(game, ids, loq) {
   for (const id of ids) {
     const n = nodeOf(game, id);
     if (n?.sub && (n.sub.base ?? -1) < loq) Object.assign(n.sub, { base: loq, estimated: false, hitAt: Date.now() });
+    if (n) delete (n.sub || n.section).settled;
   }
 }
 

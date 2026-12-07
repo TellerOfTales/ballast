@@ -5921,7 +5921,7 @@ function pipeTrack(g, t) {
             <button class="primary small" data-act="pipe-accept" data-track="${t.id}">${more ? 'Start it beside' : 'Make this the goal'}</button> <button class="ghost small" data-act="pipe-goal" data-track="${t.id}" data-from-sugg="1">Edit first</button></div>`
         : sugg?.status === 'error' ? `<p class="hint" style="color:var(--red)">${esc(sugg.error)}</p>` : ''}
       <div class="row" style="gap:6px;margin-top:8px"><button class="${sugg?.status === 'ready' || more ? 'ghost' : 'primary'} small" data-act="pipe-suggest" data-track="${t.id}"${sugg?.status === 'thinking' ? ' disabled' : ''}>${sugg?.status === 'ready' ? 'Suggest another' : 'Suggest the next goal'}</button><button class="ghost small" data-act="pipe-goal" data-track="${t.id}">Write a goal</button></div>${more ? '</details>' : ''}`;
-  const done = t.done.length ? `<div class="hint" style="margin:8px 0 0">Done: ${t.done.map((x) => `${x.status === 'hit' ? '✓' : '✕'} ${esc(x.title)}`).join(' · ')}</div>` : '';
+  const done = t.done.length ? `<div class="hint" style="margin:8px 0 0">Done: ${t.done.map((x) => (x.status === 'settled' ? `<span title="Stopping point: happy with it for now, short of ${esc(PIPE_LOQ[x.loq])}">◐ ${esc(x.title)}</span>` : `${x.status === 'hit' ? '✓' : '✕'} ${esc(x.title)}`)).join(' · ')}</div>` : '';
   return `<div class="card pipe-track${more ? ' active' : ''}">${head}${goals.map((x, i) => pipeGoalCard(g, t, x, i > 0)).join('')}${add}${done}</div>`;
 }
 
@@ -5951,7 +5951,7 @@ function pipeGoalCard(g, t, goal, several) {
       <form class="pipe-verdict" data-goal="${goal.id}"><textarea name="notes" rows="3" data-pipe-draft="${goal.id}" placeholder="What you saw: what works, what to change… Paste or drop screenshots, videos or audio here.">${esc(PIPE.draft[goal.id] || '')}</textarea>
         <div class="chips pipe-chips" id="chips-pipe-${goal.id}">${chipsHtml(`pipe-${goal.id}`)}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button type="button" class="icon-btn" data-act="pipe-attach" data-goal="${goal.id}" title="Attach screenshots, a playtest video or audio (a voice note, or a sound that's wrong)">${ICON_CLIP}</button><input type="file" multiple hidden data-pipe-file="${goal.id}" accept="image/*,video/*,audio/*,.txt,.md,.json,.log">
-          <button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
+          <button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="small" name="v" value="settle" title="Happy with it as it is for now, but it isn't ${esc(PIPE_LOQ[goal.loq])}: the goal ends, its level stays where it was, and the agents stop polishing it">Hit: stopping point</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
     <div class="row" style="margin-top:8px"><span class="grow"></span><a href="#" class="hint" data-act="pipe-stop" data-track="${t.id}" data-goal="${goal.id}">Stop this goal</a></div>
   </div>`;
 }
@@ -6009,7 +6009,7 @@ document.addEventListener('submit', async (e) => {
     await api('POST', `/api/games/${S.gameId}/pipeline/goals/${f.dataset.goal}/verdict`, { verdict: v, notes, attachments: files.map(({ name, path, url }) => ({ name, path, url })) });
     delete PIPE.draft[f.dataset.goal];
     S.pending[kind] = [];
-    toast(v === 'hit' ? 'Hit. Set the next goal when you\'re ready.' : files.some((x) => isVideoName(x.name)) ? 'Claude watches your video, then plans the next cycle…' : 'Planning the next cycle from your notes…');
+    toast(v === 'hit' ? 'Hit. Set the next goal when you\'re ready.' : v === 'settle' ? 'Stopping point: kept as it is for now, without moving up a level. Set the next goal when you\'re ready.' : files.some((x) => isVideoName(x.name)) ? 'Claude watches your video, then plans the next cycle…' : 'Planning the next cycle from your notes…');
   } catch (err) { fail(err); }
 });
 // Attaching to a verdict: the clip button, paste into the notes, or drop on the form.
