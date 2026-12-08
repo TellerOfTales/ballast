@@ -2643,6 +2643,28 @@ function subjectCard(g, s) {
   </div>`;
 }
 
+// Reference images uploaded from a subject: each becomes an art quality target (so every art ticket can
+// use it too), titled from its file and tagged with the subject, and is ticked for this subject.
+async function subjectUploadRefs(root, files) {
+  const g = game();
+  files = [...files].filter((f) => f.type.startsWith('image/'));
+  if (!files.length) return toast('Pick images for reference targets.', true);
+  const name = root.querySelector('[name="name"]')?.value.trim() || '';
+  const box = root.querySelector('.subj-refs');
+  for (const file of files) {
+    if (file.size > 60e6) { toast(`${file.name} is over 60 MB`, true); continue; }
+    const tmp = document.createElement('label');
+    tmp.className = 'check uploading';
+    tmp.innerHTML = `<span class="hint" style="margin:0">Uploading ${esc(file.name)}…</span>`;
+    box.appendChild(tmp);
+    try {
+      const data = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] || ''); r.onerror = reject; r.readAsDataURL(file); });
+      const t = await api('POST', `/api/games/${g.id}/targets`, { discipline: 'art', title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '), tags: name, intent: name ? `A reference for the art subject "${name}".` : '', name: file.name, data });
+      tmp.outerHTML = `<label class="check"><input type="checkbox" name="ref_${t.id}" checked><span>${esc(t.title)}</span></label>`;
+    } catch (err) { tmp.remove(); fail(err); }
+  }
+}
+
 function subjectModal(id) {
   const g = game();
   const s = (g.subjects || []).find((x) => x.id === id) || { name: '', kind: 'character', sectionId: '', brief: '', refs: [], links: '' };
@@ -2655,8 +2677,23 @@ function subjectModal(id) {
         <label class="field"><span>Kind</span><select name="kind">${Object.entries(SUBJECT_KIND_LABELS).map(([k, l]) => `<option value="${k}"${s.kind === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
       <label class="field"><span>Section (optional)</span><select name="sectionId"><option value="">None</option>${secs.map((f) => `<option value="${f.id}"${s.sectionId === f.id ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
       <label class="field"><span>Brief</span><textarea name="brief" rows="5" placeholder="Who or what it is, the feeling to hit, silhouette, palette, what must read at play distance…">${esc(s.brief)}</textarea></label>
-      <div class="field"><span class="field-label">Reference targets</span>${targets.length ? `<div class="subj-refs">${targets.map((x) => `<label class="check"><input type="checkbox" name="ref_${x.id}"${(s.refs || []).includes(x.id) ? ' checked' : ''}><span>${esc(x.title)}</span></label>`).join('')}</div>` : '<p class="hint" style="margin:0">No art quality targets yet. Add reference images under Quality targets on this tab, then pick them here.</p>'}</div>
+      <div class="field subj-refbox"><span class="field-label">Reference targets</span><div class="subj-refs">${targets.map((x) => `<label class="check"><input type="checkbox" name="ref_${x.id}"${(s.refs || []).includes(x.id) ? ' checked' : ''}><span>${esc(x.title)}</span></label>`).join('')}</div>
+        <div class="row" style="gap:8px;margin-top:6px;align-items:center"><button type="button" class="small" data-subj-upload>+ Upload a reference</button><span class="hint" style="margin:0">${targets.length ? 'or drop images here. Uploads' : 'No art quality targets yet: upload one, or drop images here. They'} become art quality targets, picked for this subject.</span></div></div>
       <label class="field"><span>Other references (optional)</span><textarea name="links" rows="2" placeholder="Links, games, films, or words: 'chunky 1-bit outlines like…'">${esc(s.links || '')}</textarea></label>`,
+    onMount: (root) => {
+      root.querySelector('[data-subj-upload]').onclick = () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.accept = 'image/*';
+        input.onchange = () => subjectUploadRefs(root, input.files);
+        input.click();
+      };
+      const drop = root.querySelector('.subj-refbox');
+      drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
+      drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+      drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); subjectUploadRefs(root, e.dataTransfer.files); });
+    },
     actions: [
       ...(id ? [{ label: 'Delete', onClick: async () => { await api('PATCH', `/api/games/${g.id}/subjects/${id}`, { remove: true }); } }] : []),
       { label: 'Cancel' },
@@ -4254,6 +4291,236 @@ function whWav(frames, rate) {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Voice in any feedback box: click into a box and a mic shows in its corner. It records you, and local
+// Whisper (Director Review's recognizer) writes what you said into the box phrase by phrase while you
+// keep talking. Boxes with their own mic (data-novoice) are left alone.
+
+const VC = { for: null, box: null, key: '', btn: null, ctx: null, stream: null, node: null, phrase: null, preroll: [], floor: 0.004, queue: Promise.resolve(), pending: 0, startedAt: 0, timer: null, whisper: undefined, gameId: null, raf: 0 };
+const vcSkip = (ta) => !ta || ta.readOnly || ta.disabled || !!ta.closest('[data-novoice]');
+const vcAttrs = (el) => [...el.attributes].filter((a) => a.name === 'name' || a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
+// Where the box is, in words a re-render keeps: the page often redraws while you talk.
+function vcKey(ta) {
+  if (ta.id) return `#${CSS.escape(ta.id)}`;
+  const host = ta.parentElement?.closest('form[data-goal], form[data-id], [data-goal], [data-id]');
+  return `${host ? `${host.tagName.toLowerCase()}${vcAttrs(host)} ` : ''}textarea${vcAttrs(ta)}`;
+}
+const vcFind = () => (VC.box?.isConnected ? VC.box : (VC.box = document.querySelector(VC.key)));
+const vcRecording = () => !!VC.ctx;
+
+function vcButton() {
+  if (VC.btn) return VC.btn;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'vc-btn';
+  b.style.display = 'none';
+  b.addEventListener('mousedown', (e) => e.preventDefault()); // the box keeps its focus
+  b.addEventListener('click', () => vcToggle(vcRecording() ? vcFind() : VC.for));
+  document.body.appendChild(b);
+  return (VC.btn = b);
+}
+function vcPaint() {
+  const b = vcButton();
+  const rec = vcRecording(), live = rec && VC.ctx !== 'starting';
+  const secs = live ? Math.floor((Date.now() - VC.startedAt) / 1000) : 0;
+  b.classList.toggle('rec', rec);
+  b.innerHTML = rec ? `<i></i>${live ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : '…'} Stop${VC.pending ? ' · writing' : ''}` : `🎙${VC.pending ? ' writing…' : ''}`;
+  b.title = rec ? 'Recording: talk as long as you like, your words land in the box as you go. Click to stop.' : 'Say it instead of typing: Ballast records you and local Whisper writes what you said into this box.';
+  $('#dx-mic')?.classList.toggle('active', rec && VC.key === '#dx-text');
+  vcPlace();
+}
+// The mic sits in the box's bottom-right corner and follows it as the page scrolls.
+function vcPlace() {
+  const b = VC.btn;
+  if (!b) return;
+  const ta = vcRecording() || VC.pending ? vcFind() : VC.for;
+  const show = ta?.isConnected && !ta.closest('[data-novoice]') && (vcRecording() || VC.pending || document.activeElement === ta);
+  const r = show ? ta.getBoundingClientRect() : null;
+  if (!r || !r.width || !r.height) { b.style.display = 'none'; return; }
+  b.style.display = '';
+  b.style.left = `${Math.max(4, r.right - b.offsetWidth - 6)}px`;
+  b.style.top = `${Math.max(4, r.bottom - b.offsetHeight - 6)}px`;
+}
+function vcFollow() { cancelAnimationFrame(VC.raf); const step = () => { vcPlace(); if (VC.btn?.style.display !== 'none') VC.raf = requestAnimationFrame(step); }; VC.raf = requestAnimationFrame(step); }
+document.addEventListener('focusin', (e) => {
+  const ta = e.target;
+  if (!(ta instanceof HTMLTextAreaElement) || vcSkip(ta)) return;
+  VC.for = ta;
+  vcPaint();
+  vcFollow();
+});
+document.addEventListener('focusout', () => setTimeout(() => { if (!vcRecording() && !VC.pending) vcPlace(); }, 150));
+
+async function vcToggle(ta) {
+  if (vcRecording()) return vcStop();
+  if (!ta) return;
+  if (VC.whisper === undefined) VC.whisper = await api('GET', '/api/whisper').catch(() => null);
+  if (!VC.whisper?.installed) return toast("Voice needs local Whisper, and it isn't set up on this PC yet (Studio → Setup).", true);
+  api('POST', '/api/whisper/warm').catch(() => {});
+  Object.assign(VC, { box: ta, key: vcKey(ta), gameId: S.gameId || S.st.games?.[0]?.id, ctx: 'starting', phrase: null, preroll: [] });
+  vcPaint();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const ctx = new AudioContext();
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WH_TAP], { type: 'text/javascript' })));
+    if (VC.ctx !== 'starting') { stream.getTracks().forEach((tr) => tr.stop()); ctx.close(); return; } // stopped while opening
+    const node = new AudioWorkletNode(ctx, 'rs-tap');
+    node.port.onmessage = (e) => vcFrame(e.data, ctx.sampleRate);
+    ctx.createMediaStreamSource(stream).connect(node);
+    Object.assign(VC, { ctx, stream, node, startedAt: Date.now() });
+    VC.timer = setInterval(vcPaint, 500);
+  } catch (err) {
+    VC.ctx = null;
+    toast(err.name === 'NotAllowedError' ? 'Microphone access was blocked. Allow it for this page (address bar) and try again.' : `Couldn't open the microphone: ${err.message}`, true);
+  }
+  vcPaint();
+  vcFollow();
+}
+function vcStop() {
+  vcFlush();
+  if (VC.ctx && VC.ctx !== 'starting') { VC.stream.getTracks().forEach((tr) => tr.stop()); VC.ctx.close().catch(() => {}); }
+  clearInterval(VC.timer);
+  Object.assign(VC, { ctx: null, stream: null, node: null, phrase: null, preroll: [] });
+  vcPaint();
+}
+// The same phrase cutting as Director Review: a short quiet ends a phrase, long monologues are cut.
+function vcFrame(frame, rate) {
+  const ms = (frame.length / rate) * 1000;
+  let sum = 0;
+  for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+  const rms = Math.sqrt(sum / frame.length);
+  VC.floor = rms < VC.floor ? VC.floor * 0.8 + rms * 0.2 : VC.floor * 0.998 + rms * 0.002;
+  const voiced = rms > Math.max(VC.floor * 3, 0.006);
+  const p = VC.phrase;
+  if (!p) {
+    VC.preroll.push(frame);
+    if (VC.preroll.length * ms > 400) VC.preroll.shift();
+    if (voiced) { VC.phrase = { frames: VC.preroll, rate, voicedMs: ms, quietMs: 0, ms: VC.preroll.length * ms }; VC.preroll = []; }
+    return;
+  }
+  p.frames.push(frame);
+  p.ms += ms;
+  if (voiced) { p.voicedMs += ms; p.quietMs = 0; } else p.quietMs += ms;
+  if (p.quietMs >= 1000 || p.ms >= PHRASE_MAX_MS) vcFlush();
+}
+function vcFlush() {
+  const p = VC.phrase;
+  VC.phrase = null;
+  if (!p || p.voicedMs < 250) return;
+  const audio = whWav(p.frames, p.rate);
+  const gameId = VC.gameId;
+  VC.pending++;
+  vcPaint();
+  VC.queue = VC.queue.then(async () => {
+    try {
+      const context = (vcFind()?.value || '').slice(-300);
+      const r = await api('POST', `/api/games/${gameId}/transcribe`, { audio, lang: speechLang().slice(0, 2), context });
+      if (r.text) vcInsert(r.text);
+    } catch (err) {
+      toast(`Couldn't write that down: ${err.message}`, true);
+    } finally {
+      VC.pending--;
+      vcPaint();
+    }
+  });
+}
+function vcInsert(text) {
+  const words = String(text).trim();
+  if (!words) return;
+  const ta = vcFind();
+  if (!ta) {
+    navigator.clipboard?.writeText(words).catch(() => {});
+    toast(`The box closed before your words came back, so they're on the clipboard: "${words.slice(0, 80)}${words.length > 80 ? '…' : ''}"`);
+    return;
+  }
+  const v = ta.value;
+  ta.value = `${v}${!v || /\s$/.test(v) ? '' : ' '}${words}`;
+  ta.scrollTop = ta.scrollHeight;
+  ta.dispatchEvent(new Event('input', { bubbles: true })); // drafts that save on typing save this too
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Image series: click any image and flick through the rest of its set with ← and → (Esc closes). A set
+// is the images around the one you clicked: one card, one row of captures, one concept round...
+
+const GAL = { items: [], i: 0, el: null };
+const GAL_SEL = '[data-act="art-open"], img[data-act="img-zoom"], img[data-act="concept-view"], a.pm';
+const GAL_SET = '.caps, .subj-round, .thumbs, .pipe-media, .concept-round, #arts, .cards-row, .card, .modal, .dx-side';
+function galItem(el) {
+  if (el.matches('[data-act="art-open"]')) {
+    const a = S.st.artifacts.find((x) => x.id === el.dataset.id);
+    return a?.kind === 'image' ? { el, src: artUrl(a), title: a.title, note: a.description || '' } : null;
+  }
+  if (el.matches('img[data-act="img-zoom"]')) return { el, src: el.src, title: el.alt || 'Image', note: '' };
+  if (el.matches('img[data-act="concept-view"]')) return { el, src: el.dataset.src || el.src, title: el.closest('.concept-round')?.querySelector('b')?.textContent || 'Concept', note: '' };
+  if (el.matches('a.pm') && el.querySelector('img')) return { el, src: el.href, title: el.querySelector('.pm-cap')?.textContent || 'Image', note: el.querySelector('.pm-cap')?.title || '' };
+  return null;
+}
+function galSeries(item) {
+  const set = item.el.parentElement?.closest(GAL_SET) || item.el.parentElement;
+  const seen = new Set();
+  const all = [...(set || document).querySelectorAll(GAL_SEL)].map(galItem).filter((x) => x && !seen.has(x.src) && seen.add(x.src));
+  return all.length ? all : [item];
+}
+document.addEventListener('click', (e) => {
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || GAL.el?.contains(e.target)) return;
+  const host = e.target.closest?.(GAL_SEL);
+  const item = host && galItem(host);
+  if (!item) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const items = galSeries(item);
+  galOpen(items, Math.max(0, items.findIndex((x) => x.src === item.src)));
+}, true);
+
+function galOpen(items, i) {
+  GAL.items = items;
+  if (!GAL.el) {
+    GAL.el = document.createElement('div');
+    GAL.el.className = 'gal';
+    GAL.el.innerHTML = `<div class="gal-top"><b class="gal-title"></b><span class="gal-n"></span><span style="flex:1"></span><span class="hint gal-keys">← → to flick through · Esc to close</span><a class="gal-open" target="_blank" rel="noopener">Open on its own</a><button class="icon-btn gal-x" title="Close (Esc)">✕</button></div>
+      <div class="gal-stage"><button class="gal-prev" title="Previous (←)">‹</button><img class="gal-img" alt=""><button class="gal-next" title="Next (→)">›</button></div>
+      <div class="gal-note hint"></div><div class="gal-strip"></div>`;
+    GAL.el.addEventListener('click', (e) => {
+      if (e.target.closest('.gal-prev')) galGo(GAL.i - 1);
+      else if (e.target.closest('.gal-next')) galGo(GAL.i + 1);
+      else if (e.target.closest('.gal-x') || e.target === GAL.el || e.target.classList.contains('gal-stage')) galClose();
+      else if (e.target.closest('[data-gal-i]')) galGo(Number(e.target.closest('[data-gal-i]').dataset.galI));
+    });
+    document.body.appendChild(GAL.el);
+  }
+  GAL.el.querySelector('.gal-strip').innerHTML = items.length > 1 ? items.map((x, n) => `<button data-gal-i="${n}" title="${esc(x.title)}"><img src="${esc(x.src)}" alt="" loading="lazy"></button>`).join('') : '';
+  GAL.el.style.display = '';
+  galGo(i);
+}
+function galGo(i) {
+  const n = GAL.items.length;
+  GAL.i = ((i % n) + n) % n;
+  const x = GAL.items[GAL.i];
+  const q = (s) => GAL.el.querySelector(s);
+  q('.gal-img').src = x.src;
+  q('.gal-title').textContent = x.title;
+  q('.gal-n').textContent = n > 1 ? `${GAL.i + 1} / ${n}` : '';
+  q('.gal-note').textContent = x.note || '';
+  q('.gal-open').href = x.src;
+  for (const s of ['.gal-prev', '.gal-next', '.gal-keys']) q(s).style.display = n > 1 ? '' : 'none';
+  for (const b of GAL.el.querySelectorAll('[data-gal-i]')) b.classList.toggle('on', Number(b.dataset.galI) === GAL.i);
+  GAL.el.querySelector('[data-gal-i].on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  for (const d of [1, -1]) { const nb = GAL.items[(GAL.i + d + n) % n]; if (nb) new Image().src = nb.src; } // the next ones are ready
+}
+function galClose() { if (GAL.el) GAL.el.style.display = 'none'; GAL.items = []; }
+document.addEventListener('keydown', (e) => {
+  if (!GAL.el || GAL.el.style.display === 'none' || !GAL.items.length) return;
+  const go = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+  if (go) galGo(GAL.i + go);
+  else if (e.key === 'Home') galGo(0);
+  else if (e.key === 'End') galGo(GAL.items.length - 1);
+  else if (e.key === 'Escape') galClose();
+  else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 
 // Saying "mark that" / "mark moment" while playing drops a ★ marker (you can't click mid-game).
 const MARK_RE = /\b(?:mark(?:ed)?|work)\s+(?:that|this|it|here|(?:the\s+)?moment)\b/i;
@@ -6576,8 +6843,8 @@ function directShell() {
     <div class="dx-note">
       <div class="dx-to" id="dx-to"></div>
       <div class="dx-note-row">
-        <textarea id="dx-text" rows="2" placeholder="Press \` in the game to freeze it and click what this is about, then say what you want: “this pile of rubble should collapse as I pass”…  (Enter leaves the note, Esc goes back to the game)"></textarea>
-        <button class="small" id="dx-mic" title="Talk instead of typing (speech recognition in this browser)">🎙</button>
+        <textarea id="dx-text" data-novoice rows="2" placeholder="Press \` in the game to freeze it and click what this is about, then say what you want: “this pile of rubble should collapse as I pass”…  (Enter leaves the note, Esc goes back to the game)"></textarea>
+        <button class="small" id="dx-mic" title="Talk instead of typing: local Whisper writes what you say (click again to stop)">🎙</button>
         <button class="primary small" id="dx-send">Leave note</button>
       </div>
     </div>
@@ -7193,7 +7460,9 @@ async function dxSendNote() {
   btn.disabled = false;
 }
 
-function dxMic() {
+async function dxMic() {
+  if (VC.whisper === undefined) VC.whisper = await api('GET', '/api/whisper').catch(() => null);
+  if (VC.whisper?.installed && !DX.mic) return vcToggle($('#dx-text'));
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (DX.mic) { DX.mic.stop(); DX.mic = null; $('#dx-mic')?.classList.remove('active'); return; }
   if (!SR) return toast('This browser has no speech recognition: use Chrome or Edge, or type.', true);

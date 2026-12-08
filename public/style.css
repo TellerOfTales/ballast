@@ -1418,3 +1418,27 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .sp-opt:hover, .sp-opt:first-child:focus-visible { border-color: var(--accent); }
 .sp-new { display: block; width: 100%; text-align: left; border-style: dashed; margin-top: 4px; border-radius: 6px; }
 .dx-bar .dx-behind { color: var(--accent); border-color: #7a5714; }
+
+/* Voice in feedback boxes */
+.vc-btn { position: fixed; z-index: 55; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; font-size: 12.5px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line-2); color: var(--text); box-shadow: 0 4px 14px #0007; }
+.vc-btn:hover { border-color: var(--accent); }
+.vc-btn.rec { background: #2a1214; border-color: var(--red); color: #fff; }
+.vc-btn.rec i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); animation: vc-pulse 1.1s ease-in-out infinite; }
+@keyframes vc-pulse { 50% { opacity: .25; } }
+
+/* Image series viewer */
+.gal { position: fixed; inset: 0; z-index: 70; background: #050608f2; display: flex; flex-direction: column; }
+.gal-top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.gal-top .gal-n { color: var(--muted); font-size: 13px; }
+.gal-top .gal-keys { margin: 0; }
+.gal-top .gal-open { font-size: 13px; }
+.gal-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 12px; }
+.gal-img { max-width: calc(100% - 120px); max-height: 100%; object-fit: contain; border-radius: 6px; background: #0a0c0f; }
+.gal-prev, .gal-next { flex: none; width: 46px; height: 76px; font-size: 34px; line-height: 1; background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px; color: var(--text); }
+.gal-prev:hover, .gal-next:hover { border-color: var(--accent); color: var(--accent); }
+.gal-note { text-align: center; margin: 0 16px 6px; min-height: 1em; }
+.gal-strip { display: flex; gap: 6px; overflow-x: auto; padding: 8px 16px 14px; justify-content: safe center; }
+.gal-strip button { flex: none; padding: 0; width: 78px; height: 56px; border: 2px solid transparent; border-radius: 6px; background: #0a0c0f; overflow: hidden; opacity: .6; }
+.gal-strip button.on { border-color: var(--accent); opacity: 1; }
+.gal-strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.subj-refbox.drag { outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: 6px; }
