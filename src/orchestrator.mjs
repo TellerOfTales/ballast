@@ -74,7 +74,7 @@ export function claimable(gameId) {
 const heldTask = (agentId) => db.tasks.find((t) => t.claimedBy === agentId && t.status === 'claimed');
 const heldTasks = (agentId) => db.tasks.filter((t) => t.claimedBy === agentId && t.status === 'claimed');
 // A signed-out account (expired claude.ai sign-in) is out of play like a limited one until it's repaired.
-const isLimited = (acct) => !!((acct?.limitedUntil && acct.limitedUntil > Date.now()) || acct?.authBroken);
+const isLimited = (acct) => !!((acct?.limitedUntil && acct.limitedUntil > Date.now()) || acct?.authBroken || (acct?.authHold && acct.authHold > Date.now()));
 // Game life cycle: active → shipped (still takes your notes, no autopilot) → archived (nothing runs).
 // Paused and archived games only run messages sent straight to one agent.
 export const GAME_STATUSES = ['active', 'paused', 'shipped', 'archived'];
@@ -242,10 +242,38 @@ export async function addAccount({ name, useDefault }) {
   return acct;
 }
 
-// The first failure from an expired sign-in pauses the account's agents (instead of retrying every
-// second) and says so once on each of its games; Repair sign-in (repairAccount) brings it back.
-export function markAuthBroken(acct, error) {
+// A sign-in error can be passing: when several agents start on one account at the same moment, one of
+// them can read "Session expired" while another renews the sign-in. So the first error only holds the
+// account's new starts and tests it again with a real call a little later; only if that fails too are
+// its agents paused, with one notice on each of its games, until Repair sign-in (repairAccount).
+const AUTH_RECHECK_MS = 20 * 1000;
+const authChecks = new Map();
+export function markAuthBroken(acct, error, { confirmed = false } = {}) {
   if (!acct || acct.authBroken) return;
+  if (!confirmed) {
+    if (authChecks.has(acct.id)) return;
+    acct.authHold = Date.now() + AUTH_RECHECK_MS + 60 * 1000;
+    authChecks.set(acct.id, setTimeout(async () => {
+      try {
+        if (acct.authBroken) return;
+        const t = await signInWorks(acct).catch((err) => ({ ok: false, error: err.message }));
+        if (t.ok) {
+          // A passing lapse: the agents that hit it try again; nothing for the director to do.
+          acct.loggedIn = true;
+          acct.authBlips = [...(acct.authBlips || []), { at: Date.now(), error: String(error).slice(0, 160) }].slice(-10);
+          console.log(`[auth] ${acct.name}: a passing sign-in error (${String(error).slice(0, 80)}); a test call works, so its agents carry on.`);
+          for (const a of db.agents.filter((x) => x.accountId === acct.id)) if (claude.isAuthError(R(a.id).error)) R(a.id).error = null;
+          for (const gameId of new Set(db.agents.filter((a) => a.accountId === acct.id).map((a) => a.gameId))) setTimeout(() => wakeIdle(gameId), 300);
+        } else markAuthBroken(acct, t.error || error, { confirmed: true });
+      } finally {
+        delete acct.authHold;
+        authChecks.delete(acct.id);
+        save(); changed();
+      }
+    }, AUTH_RECHECK_MS));
+    save(); changed();
+    return;
+  }
   acct.authBroken = { at: Date.now(), error };
   acct.loggedIn = false;
   for (const gameId of new Set(db.agents.filter((a) => a.accountId === acct.id).map((a) => a.gameId))) {
@@ -270,7 +298,7 @@ export async function repairAccount(id) {
   // The test runs while the account stays marked, so a failing test doesn't post the notice again.
   const first = await signInWorks(acct);
   if (first.ok) { authRepaired(acct, true); return { status: 'ok', message: `${acct.name} is signed in and working.` }; }
-  if (!acct.authBroken) markAuthBroken(acct, first.error || 'Sign-in failed');
+  if (!acct.authBroken) markAuthBroken(acct, first.error || 'Sign-in failed', { confirmed: true });
   const res = claude.openTerminal({ account: acct, commandArgs: ['auth', 'login'], title: `Ballast - repair sign-in for ${acct.name}` });
   let polls = 0;
   const timer = setInterval(async () => {
@@ -1590,6 +1618,7 @@ export function updateTask(id, patch) {
     // Urgent work shouldn't wait for an agent to finish what it's doing and look again.
     if (t.priority === 3 && was < 3 && t.status === 'open') setTimeout(() => wakeIdle(t.gameId), 300);
   }
+  const finished = patch.status && patch.status !== t.status && ['done', 'review'].includes(patch.status);
   if (patch.status && patch.status !== t.status) {
     // Time spent blocked, for the Budget tab's waiting figures.
     if (t.status === 'blocked' && t.blockedAt) { t.blockedMs = (t.blockedMs || 0) + (Date.now() - t.blockedAt); t.blockedAt = null; }
@@ -1605,6 +1634,7 @@ export function updateTask(id, patch) {
   t.updatedAt = Date.now();
   save();
   changed();
+  if (finished && !t.cancelled) bus.emit('work-done', { gameId: t.gameId, taskId: t.id }); // settle.mjs
   return t;
 }
 
@@ -1685,6 +1715,7 @@ export async function agentApi(agentId, tool, args = {}) {
       feedPost(game.id, { kind: 'task', from: agent.name, agentId: agent.id, text: `${parked ? 'Ready for review' : 'Done'} #${t.num} ${t.title}${t.summary ? `\n${t.summary}` : ''}` });
       save();
       changed();
+      bus.emit('work-done', { gameId: game.id, taskId: t.id }); // settle.mjs: what this finishes off
       const open = claimable(game.id).length;
       return `${parked ? `#${t.num} is waiting for the director's approval; don't land it. Ballast tells you when it's approved.` : `Marked #${t.num} done.`}${open ? ` ${open} open task(s) remain on the board: take the next one.` : ' Nothing else is open.'}`;
     }

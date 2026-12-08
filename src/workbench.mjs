@@ -6,7 +6,7 @@
 //   ticket carrying the brief, the references and the director's notes on the last round; its captures
 //   come back to the subject, and the director gives notes for the next round or approves it.
 import { db, save, uid } from './store.mjs';
-import { changed } from './bus.mjs';
+import { bus, changed } from './bus.mjs';
 import * as orch from './orchestrator.mjs';
 import * as jungledocs from './jungledocs.mjs';
 import * as gddtree from './gddtree.mjs';
@@ -161,6 +161,7 @@ Report what you changed this round.`;
   s.rounds.push({ n, taskId: t.id, num: t.num, at: Date.now(), ...(variants ? { variants } : {}), ...(auto ? { auto: true } : {}) });
   s.status = 'active';
   save(); changed();
+  bus.emit('settle-sweep'); // notes on the last round are its review (settle.mjs)
   post(game, `${s.name}: ${auto ? `the look critic sent round ${n - 1} back (${auto.score}/10); ` : ''}round ${n}${variants ? ` (three variants along ${variants})` : ''} is on the board as #${t.num}.`);
   return s;
 }
@@ -174,6 +175,7 @@ export function pickVariant(gameId, subjectId, { round, key } = {}) {
   const v = must(lookdev.variantsOf(t).find((x) => x.key === String(key).toUpperCase()), 'That variant isn\'t in the report.');
   r.picked = { key: v.key, text: v.text, at: Date.now() };
   save(); changed();
+  bus.emit('settle-sweep');
   if (lookdev.bibleOf(game)) {
     try { lookdev.draft(game.id, { kind: 'pick', autoAccept: true, by: `${orch.directorName()} (pick)`, note: `On ${s.kind} "${s.name}", round ${r.n} tried three variants along "${r.variants || 'one axis'}". The director picked ${v.key}: ${v.text}. ${lookdev.variantsOf(t).filter((x) => x.key !== v.key).map((x) => `Not ${x.key}: ${x.text}.`).join(' ')} Write the choice into the bible as a rule (and its opposite into don'ts where it's general), not only for this subject.` }); } catch (err) { post(game, `Couldn't write the pick into the look bible: ${err.message}`); }
   }
@@ -234,6 +236,7 @@ export function updateSubject(gameId, subjectId, body = {}) {
     if (body.status === 'approved') { const r = s.rounds.at(-1); if (r) r.approved = true; post(game, `${s.name} approved at round ${r?.n || 0}.`); }
   }
   save(); changed();
+  bus.emit('settle-sweep'); // approving the subject approves its round (settle.mjs)
   return s;
 }
 

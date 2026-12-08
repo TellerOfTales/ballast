@@ -239,7 +239,14 @@ export async function settleFromFeedback(gameId, { label, text, taskNum = null, 
 // Undo: a question closed by another answer opens again, and its agent is told to disregard it.
 export function reopen(id) {
   const x = db.inbox.find((q) => q.id === id);
-  if (!x || x.status !== 'answered' || !(x.supersededBy || x.settledFrom)) throw Object.assign(new Error('Only a question closed by another answer or by your feedback can be reopened here.'), { status: 400 });
+  if (x?.status === 'obsolete') { // closed by finished work (settle.mjs): nothing was sent to its agent
+    Object.assign(x, { status: 'open', keep: true });
+    for (const k of ['answeredAt', 'closedBy']) delete x[k];
+    save();
+    changed();
+    return x;
+  }
+  if (!x || x.status !== 'answered' || !(x.supersededBy || x.settledFrom)) throw Object.assign(new Error('Only a question closed by another answer, by your feedback or by finished work can be reopened here.'), { status: 400 });
   const parent = x.supersededBy && db.inbox.find((q) => q.id === x.supersededBy);
   if (parent?.settled) parent.settled = parent.settled.filter((s) => s !== x.id);
   const agent = orch.getAgent(x.agentId);

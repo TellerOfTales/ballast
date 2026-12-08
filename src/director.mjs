@@ -794,6 +794,8 @@ async function noteAfter(game, s, t) {
   n.status = t.error ? 'failed' : t.noteStatus === 'question' ? 'reply' : sha ? 'done' : 'reply';
   if (n.status === 'done') n.doneAt = Date.now();
   save(); changed();
+  // A change made from the director's own words can settle reviews and questions still waiting (settle.mjs).
+  if (n.status === 'done') bus.emit('work-done', { gameId: game.id, label: `Direct note ${n.num} (changed while playing)`, text: `The director wrote: ${n.thread.filter((m) => m.from === 'director').map((m) => m.text).join(' / ').slice(0, 1500)}\nWhat the agent changed: ${String(t.reply || '').slice(0, 1200)}` });
 }
 
 // ---------------------------------------------------------------------------------------------------

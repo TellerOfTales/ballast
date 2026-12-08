@@ -49,6 +49,7 @@ import * as worksplit from './worksplit.mjs';
 import * as gates from './gates.mjs';
 import * as focus from './focus.mjs';
 import * as workbench from './workbench.mjs';
+import * as settle from './settle.mjs';
 import * as gddedit from './gddedit.mjs';
 import * as devpipe from './pipeline.mjs';
 import * as gddtree from './gddtree.mjs';
@@ -299,6 +300,7 @@ route('POST', '/api/tasks/:id/thread', (p, body) => threads.discuss(p.id, body))
 route('POST', '/api/tasks/:id/thread/propose', (p) => threads.propose(p.id));
 route('POST', '/api/tasks/:id/thread/apply', (p, body) => threads.apply(p.id, body));
 route('POST', '/api/tasks/:id/approve', (p) => review.approve(p.id));
+route('POST', '/api/tasks/:id/review-back', (p) => settle.putBack(p.id));
 route('POST', '/api/tasks/:id/changes', (p, body) => review.requestChanges(p.id, body.feedback));
 route('POST', '/api/games/:id/approve-all', (p, body) => review.approveAll(p.id, body.discipline));
 route('POST', '/api/games/:id/queue-earlier', (p) => review.queueEarlierWork(p.id));
@@ -661,6 +663,7 @@ server.listen(PORT, HOST, async () => {
   loops.init();
   focus.init();
   workbench.init();
+  settle.init();
   gddedit.init();
   design.initProduction();
   devpipe.init();

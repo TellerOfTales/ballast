@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, save, uid, attachmentsDir } from './store.mjs';
 import * as video from './video.mjs';
-import { changed } from './bus.mjs';
+import { bus, changed } from './bus.mjs';
 import * as claude from './claude.mjs';
 import * as orch from './orchestrator.mjs';
 import * as pace from './pace.mjs';
@@ -364,6 +364,9 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
   }
   save(); changed();
   setTimeout(() => orch.wakeIdle(game.id), 300);
+  // The judged cycle is your review of its tickets (settle.mjs closes those still waiting), and the
+  // notes may make other reviews pointless. Questions go through the Inbox's own check just below.
+  bus.emit('work-done', { gameId: game.id, label: `Your ${{ hit: 'Hit', settle: 'Stopping point', iterate: 'Iterate' }[v]} verdict on "${goal.title}" (cycle ${cycle.n})`, text: notes && !auto ? notes : '', questions: false });
   // Verdict notes often make choices the team asked about in the Inbox; close those too.
   if (notes && !auto) inbox.settleFromFeedback(game.id, { label: `${{ hit: 'Hit', settle: 'Stopping point', iterate: 'Iterate' }[v]} verdict on "${goal.title.length > 70 ? `${goal.title.slice(0, 70).replace(/[\s,:;]+\S*$/, '')}…` : goal.title}" (cycle ${cycle.n})`, text: notes, context: `Pipeline goal: ${goal.title}\nCycle ${cycle.n}: ${cycle.summary || ''}` }).catch(() => {});
   return publicPipeline(game);

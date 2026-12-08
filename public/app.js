@@ -4479,6 +4479,10 @@ function reviewCard(t, g) {
 // What happened to a closed question: your answer (and what else it settled), or the answer that settled it.
 function questionOutcome(q) {
   const byId = (id) => (S.st.inbox || []).find((x) => x.id === id);
+  if (q.status === 'obsolete') {
+    return `<div class="q-settled"><div class="hint" style="margin:6px 0 2px">Closed after <b style="color:var(--text)">${esc(q.closedBy?.label || 'finished work')}</b>: ${esc(q.closedBy?.why || 'no longer needed')}</div>
+      <button class="ghost small" data-act="q-reopen" data-id="${q.id}" title="If it still needs your answer: put it back in the Inbox">Reopen</button></div>`;
+  }
   if (q.status !== 'answered') return '<div class="hint" style="margin-top:6px">Kept the assumption.</div>';
   if (q.supersededBy) {
     const p = byId(q.supersededBy);
@@ -4593,7 +4597,7 @@ function renderDept(d) {
         ${c.summary ? clamp(c.summary, md(c.summary)) : ''}</div>`).join('') : `<p class="hint">Track this department's review pages and checklists (like an art review or audio checklist) to see them here and route their changes to the team.</p>`}</section>
 
     ${recent.length ? `<section><details><summary class="hint" style="display:inline;cursor:pointer">Recently finished (${recent.length})</summary>
-      ${recent.map((t) => `<div class="tline"><span class="num">#${t.num}</span> ${esc(t.title.replace(/^\s*\[[^\]]+\]\s*/, ''))} <span class="hint" style="display:inline">· ${esc(agentOf(t.doneBy)?.name || '')} · ${({ changes: 'changes requested', auto: 'auto-approved', skipped: 'not reviewed', approved: 'approved' })[t.review?.state] || 'finished'}${t.pr ? ` · <a href="${esc(t.pr)}" target="_blank" rel="noopener">PR</a>` : ''}</span></div>`).join('')}</details></section>` : ''}
+      ${recent.map((t) => `<div class="tline"><span class="num">#${t.num}</span> ${esc(t.title.replace(/^\s*\[[^\]]+\]\s*/, ''))} <span class="hint" style="display:inline">· ${esc(agentOf(t.doneBy)?.name || '')} · ${({ changes: 'changes requested', auto: 'auto-approved', skipped: 'not reviewed', approved: 'approved', superseded: 'replaced by newer work', settled: 'already reviewed' })[t.review?.state] || 'finished'}${t.pr ? ` · <a href="${esc(t.pr)}" target="_blank" rel="noopener">PR</a>` : ''}</span>${['superseded', 'settled'].includes(t.review?.state) ? `<div class="hint" style="margin:0 0 0 2.6em">Closed by Ballast: ${esc(t.review.why || '')}${t.review.unmerged ? ' It was never merged.' : ''} <a href="#" data-act="review-back" data-id="${t.id}" title="Put it back in Waiting for you">Put back</a></div>` : ''}</div>`).join('')}</details></section>` : ''}
 
     ${archived.length ? `<section><details><summary class="hint" style="display:inline;cursor:pointer">Archived notes (${archived.length})</summary>${archived.map(deptNoteCard).join('')}</details></section>` : ''}`;
   // Live updates arrive several times a second while agents work; rebuilding the tab each time
@@ -7345,6 +7349,7 @@ const ACTIONS = {
   'inbox': () => { S.view = 'inbox'; store('view', 'inbox'); renderLive(); },
   'dept-mode': (d) => api('PATCH', `/api/games/${S.gameId}`, { review: { [d.d]: d.mode } }),
   'review-approve': async (d) => { const t = await api('POST', `/api/tasks/${d.id}/approve`); toast(`Approved #${t.num}`); },
+  'review-back': async (d) => { const t = await api('POST', `/api/tasks/${d.id}/review-back`); toast(`#${t.num} is back in Waiting for you. Ballast won't close it again.`); },
   'review-changes': (d) => changesModal(d.id),
   'subj-min': (d) => subjMinToggle(d.key),
   'settings-undo': async (d) => { await api('POST', `/api/games/${d.game}/settings-changes/${d.id}/undo`); toast('Undone. The agent is told.'); },
@@ -7473,7 +7478,7 @@ const ACTIONS = {
   },
   'q-dismiss': (d) => api('POST', `/api/inbox/${d.id}/dismiss`),
   'q-addtask': async (d) => { try { const t = await api('POST', `/api/inbox/${d.id}/add-task`); toast(`On the board as #${t.num}.`); } catch (err) { fail(err); } },
-  'q-reopen': async (d) => { try { await api('POST', `/api/inbox/${d.id}/reopen`); toast('Reopened. Its agent was told to disregard that answer.'); } catch (err) { fail(err); } },
+  'q-reopen': async (d) => { const was = (S.st.inbox || []).find((x) => x.id === d.id)?.status; try { await api('POST', `/api/inbox/${d.id}/reopen`); toast(was === 'obsolete' ? 'Reopened. Ballast won\'t close it again.' : 'Reopened. Its agent was told to disregard that answer.'); } catch (err) { fail(err); } },
   'game': (d) => selectGame(d.id),
   'probe': async (d) => { await api('POST', `/api/accounts/${d.id}/probe`); },
   'sync': async (d) => { await api('POST', `/api/accounts/${d.id}/sync`); toast('Reading claude.ai artifacts…'); },
