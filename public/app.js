@@ -5955,7 +5955,7 @@ function pipeGoalCard(g, t, goal, several) {
       <form class="pipe-verdict" data-goal="${goal.id}"><textarea name="notes" rows="3" data-pipe-draft="${goal.id}" placeholder="What you saw: what works, what to change… Paste or drop screenshots, videos or audio here.">${esc(PIPE.draft[goal.id] || '')}</textarea>
         <div class="chips pipe-chips" id="chips-pipe-${goal.id}">${chipsHtml(`pipe-${goal.id}`)}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button type="button" class="icon-btn" data-act="pipe-attach" data-goal="${goal.id}" title="Attach screenshots, a playtest video or audio (a voice note, or a sound that's wrong)">${ICON_CLIP}</button><input type="file" multiple hidden data-pipe-file="${goal.id}" accept="image/*,video/*,audio/*,.txt,.md,.json,.log">
-          <button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="small" name="v" value="settle" title="Happy with it as it is for now, but it isn't ${esc(PIPE_LOQ[goal.loq])}: the goal ends, its level stays where it was, and the agents stop polishing it">Hit: stopping point</button><button class="ghost small" name="v" value="iterate">Iterate with these notes</button></div></form></div>` : ''}
+          <button class="primary small" name="v" value="hit">Hit: ${PIPE_LOQ[goal.loq]} reached</button><button class="small" name="v" value="settle" title="Happy with it as it is for now, but it isn't ${esc(PIPE_LOQ[goal.loq])}: the goal ends, its level stays where it was, and the agents stop polishing it">Hit: stopping point</button>${goal.related?.length ? `<button class="ghost small" name="v" value="iterate" title="Only this ${esc(t.label.toLowerCase())} goal plans its next cycle from these notes">Iterate: just ${esc(t.label)}</button><button class="small pipe-all" name="v" value="iterate-all" title="${esc(`These notes go to every pipeline on this part of the game: ${[goal, ...goal.related].map((x) => `${x.track} "${x.title}"`).join(', ')}. Each acts on what applies to it.`)}">Iterate: all pipelines (${esc([t.label, ...goal.related.map((x) => x.track[0].toUpperCase() + x.track.slice(1))].join(' + '))})</button>` : '<button class="ghost small" name="v" value="iterate">Iterate with these notes</button>'}</div></form></div>` : ''}
     <div class="row" style="margin-top:8px"><span class="grow"></span><a href="#" class="hint" data-act="pipe-stop" data-track="${t.id}" data-goal="${goal.id}">Stop this goal</a></div>
   </div>`;
 }
@@ -6003,17 +6003,19 @@ document.addEventListener('submit', async (e) => {
   const f = e.target.closest?.('.pipe-verdict');
   if (!f) return;
   e.preventDefault();
-  const v = e.submitter?.value || 'iterate';
+  const pick = e.submitter?.value || 'iterate';
+  const share = pick === 'iterate-all';
+  const v = share ? 'iterate' : pick;
   const notes = f.notes.value.trim();
   const kind = `pipe-${f.dataset.goal}`;
   const files = S.pending[kind] || [];
   if (files.some((x) => x.uploading)) { toast('Wait for the upload to finish (or remove it).', true); return; }
   if (v === 'iterate' && !notes && !files.length) { toast('Say what to change (or attach what you saw), so the next cycle knows.', true); return; }
   try {
-    await api('POST', `/api/games/${S.gameId}/pipeline/goals/${f.dataset.goal}/verdict`, { verdict: v, notes, attachments: files.map(({ name, path, url }) => ({ name, path, url })) });
+    await api('POST', `/api/games/${S.gameId}/pipeline/goals/${f.dataset.goal}/verdict`, { verdict: v, share, notes, attachments: files.map(({ name, path, url }) => ({ name, path, url })) });
     delete PIPE.draft[f.dataset.goal];
     S.pending[kind] = [];
-    toast(v === 'hit' ? 'Hit. Set the next goal when you\'re ready.' : v === 'settle' ? 'Stopping point: kept as it is for now, without moving up a level. Set the next goal when you\'re ready.' : files.some((x) => isVideoName(x.name)) ? 'Claude watches your video, then plans the next cycle…' : 'Planning the next cycle from your notes…');
+    toast(v === 'hit' ? 'Hit. Set the next goal when you\'re ready.' : v === 'settle' ? 'Stopping point: kept as it is for now, without moving up a level. Set the next goal when you\'re ready.' : files.some((x) => isVideoName(x.name)) ? 'Claude watches your video, then plans the next cycle…' : share ? 'Every pipeline on this part takes your notes: each plans from what applies to it…' : 'Planning the next cycle from your notes…');
   } catch (err) { fail(err); }
 });
 // Attaching to a verdict: the clip button, paste into the notes, or drop on the form.

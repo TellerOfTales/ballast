@@ -1015,6 +1015,7 @@ a.btn.primary:hover { filter: brightness(1.08); }
 .pipe-verdict .row { flex-wrap: wrap; }
 .pipe-verdict .row button { white-space: nowrap; }
 .pipe-verdict button[value="settle"] { background: transparent; color: var(--accent); border-color: #7a5714; }
+.pipe-verdict button.pipe-all { background: transparent; color: var(--text); border-color: var(--accent); }
 .pipe-waiting { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; }
 .pipe-waiting li { padding: 4px 0; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
 

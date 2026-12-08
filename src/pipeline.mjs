@@ -79,6 +79,14 @@ function state(game) {
 }
 const goalOf = (game, id) => { const p = state(game); return Object.values(p.tracks).flatMap(goalsIn).find((g) => g?.id === id) || null; };
 export const activeGoals = (game) => (game?.pipeline?.on === false ? [] : Object.values(game?.pipeline?.tracks || {}).flatMap(goalsIn).filter((g) => g && g.status === 'active'));
+// The goals on other tracks working on the same GDD section as this one (gameplay and art on one level):
+// a review of one is often a review of them all.
+const sectionsOf = (game, goal) => new Set((goal.sectionIds || []).map((id) => gddtree.nodeOf(game, id)?.section.id).filter(Boolean));
+export function relatedGoals(game, goal) {
+  const mine = sectionsOf(game, goal);
+  if (!mine.size) return [];
+  return activeGoals(game).filter((g) => g.id !== goal.id && g.track !== goal.track && [...sectionsOf(game, g)].some((id) => mine.has(id)));
+}
 // Takes a goal off its track's active list and files it under done.
 function retire(game, goal) {
   const t = state(game).tracks[goal.track];
@@ -256,6 +264,13 @@ function planCycle(game, goal, { notes = '', media = [] } = {}) {
   const key = `${game.id}:plan:${goal.id}`;
   if (busy.has(key)) return;
   busy.add(key);
+  // Notes the director left on another track's goal on the same level, shared with this one.
+  const shared = goal.sharedNotes || [];
+  if (shared.length) {
+    notes = [notes, ...shared.map((x) => `From the director's review of the ${x.track} goal "${x.goal}" (cycle ${x.cycle}) on the same part of the game. Act on what applies to this ${goal.track} goal and leave the rest to that track; if none of it applies, plan the cycle as you would without it:\n${x.notes || '(no words: see what they attached)'}`)].filter(Boolean).join('\n\n');
+    media = [...media, ...shared.flatMap((x) => x.media || []).filter((a) => fs.existsSync(a.path))].slice(0, 12);
+    delete goal.sharedNotes;
+  }
   const n = (cycleOf(goal)?.n || 0) + 1;
   const cycle = { n, status: 'planning', startedAt: Date.now(), taskIds: [], notesIn: notes, mediaIn: media };
   goal.cycles.push(cycle);
@@ -329,7 +344,7 @@ async function finishCycle(game, goal, cycle) {
   post(game, `${goal.title}, cycle ${cycle.n} is ready to play${build ? ` (build ${build.commit || ''})` : ' (no build command: set one on the Builds tab to get a build here)'}. Pipeline tab: play it, then say Hit or Iterate.`);
 }
 
-export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = [], auto = false } = {}) {
+export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = [], auto = false, share = false } = {}) {
   const game = must(orch.getGame(gameId), 'Unknown game');
   const goal = must(goalOf(game, goalId), 'Unknown goal');
   const cycle = must(cycleOf(goal), 'No cycle yet.');
@@ -359,8 +374,10 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
     post(game, `Stopping point: "${goal.title}" after ${goal.cycles.length} cycle${goal.cycles.length > 1 ? 's' : ''}. The director is happy with it as it is for now. It hasn't reached ${LEVELS[goal.loq]}, so its level stays where it was, and nobody polishes it further unless the director asks.${notes ? ` ${notes}` : ''} Set the next ${goal.track} goal on the Pipeline tab.`, media);
   } else {
     must(notes || media.length, 'Say what to change for the next cycle (or attach what you saw).');
-    post(game, `${goal.title}, cycle ${cycle.n}: iterate. ${notes ? `${notes}\n` : ''}Planning cycle ${cycle.n + 1} from your notes${media.length ? ` and ${media.length} attachment${media.length > 1 ? 's' : ''}${media.some((a) => video.isVideo(a.name)) ? ' (Claude watches the video first)' : ''}` : ''}.`, media);
+    const others = share ? relatedGoals(game, goal) : [];
+    post(game, `${goal.title}, cycle ${cycle.n}: iterate${others.length ? ` (shared with ${others.map((g) => g.track).join(' and ')} too)` : ''}. ${notes ? `${notes}\n` : ''}Planning cycle ${cycle.n + 1} from your notes${media.length ? ` and ${media.length} attachment${media.length > 1 ? 's' : ''}${media.some((a) => video.isVideo(a.name)) ? ' (Claude watches the video first)' : ''}` : ''}.`, media);
     planCycle(game, goal, { notes, media });
+    for (const g of others) shareNotes(game, g, { from: goal, cycle: cycle.n, notes, media });
   }
   save(); changed();
   setTimeout(() => orch.wakeIdle(game.id), 300);
@@ -370,6 +387,26 @@ export function verdict(gameId, goalId, { verdict: v, notes = '', attachments = 
   // Verdict notes often make choices the team asked about in the Inbox; close those too.
   if (notes && !auto) inbox.settleFromFeedback(game.id, { label: `${{ hit: 'Hit', settle: 'Stopping point', iterate: 'Iterate' }[v]} verdict on "${goal.title.length > 70 ? `${goal.title.slice(0, 70).replace(/[\s,:;]+\S*$/, '')}…` : goal.title}" (cycle ${cycle.n})`, text: notes, context: `Pipeline goal: ${goal.title}\nCycle ${cycle.n}: ${cycle.summary || ''}` }).catch(() => {});
   return publicPipeline(game);
+}
+
+// Notes from one track's review, passed to another track's goal on the same part of the game. A goal
+// waiting for its own verdict iterates on them now; one still planning or building takes them into its
+// next cycle.
+function shareNotes(game, goal, { from, cycle, notes, media }) {
+  const c = cycleOf(goal);
+  (goal.sharedNotes ||= []).push({ track: from.track, goal: from.title, cycle, notes, media, at: Date.now() });
+  const head = `${goal.title}: your notes on ${from.track} "${from.title}" are shared with this ${goal.track} goal too.`;
+  if (c && ['testing', 'build-failed'].includes(c.status)) {
+    Object.assign(c, { status: 'judged', verdict: 'iterate', verdictNotes: `(Shared from the ${from.track} review) ${notes}`.trim(), verdictMedia: media, judgedAt: Date.now() });
+    post(game, `${head} Planning cycle ${c.n + 1} from what applies to ${goal.track}.`);
+    planCycle(game, goal);
+  } else if (c?.status === 'error' && !busy.has(`${game.id}:plan:${goal.id}`)) {
+    goal.cycles.pop();
+    post(game, `${head} Planning it again with them.`);
+    planCycle(game, goal, { notes: c.notesIn || '', media: c.mediaIn || [] });
+  } else {
+    post(game, `${head} Its cycle ${c?.n || 1} is still under way, so its next cycle starts from what applies to ${goal.track}.`);
+  }
 }
 
 // Pull a ticket into the current cycle (or out of it).
@@ -423,7 +460,7 @@ export function publicPipeline(game) {
     const mine = c ? c.taskIds.map((id) => tasks.find((x) => x.id === id)).filter(Boolean) : [];
     const media = c ? db.artifacts.filter((a) => a.gameId === game.id && a.taskId && c.taskIds.includes(a.taskId)).slice(-24).map((a) => ({ id: a.id, gameId: a.gameId, title: a.title, kind: a.kind, entry: a.entry, description: clip(a.description, 200) })) : [];
     return {
-      ...g, planning: busy.has(`${game.id}:plan:${g.id}`),
+      ...g, planning: busy.has(`${game.id}:plan:${g.id}`), related: relatedGoals(game, g).map((x) => ({ id: x.id, track: x.track, title: x.title })),
       cycle: c && { ...c, tickets: mine.map((x) => ({ id: x.id, num: x.num, title: x.title, status: x.status, claimedBy: x.claimedBy ? orch.getAgent(x.claimedBy)?.name : null, part: x.subId || x.featureId ? gddtree.nameOf(game, x.subId || x.featureId) : null })), media, build: c.buildId ? db.builds.find((b) => b.id === c.buildId) || null : null },
     };
   };
