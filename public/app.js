@@ -4325,7 +4325,7 @@ function vcPaint() {
   const rec = vcRecording(), live = rec && VC.ctx !== 'starting';
   const secs = live ? Math.floor((Date.now() - VC.startedAt) / 1000) : 0;
   b.classList.toggle('rec', rec);
-  b.innerHTML = rec ? `<i></i>${live ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : '…'} Stop${VC.pending ? ' · writing' : ''}` : `🎙${VC.pending ? ' writing…' : ''}`;
+  b.innerHTML = rec ? `<i></i>${live ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : '…'} Stop${VC.pending ? ` · writing${VC.pending > 1 ? ` ${VC.pending}` : ''}…` : ''}` : `🎙${VC.pending ? ' writing…' : ''}`;
   b.title = rec ? 'Recording: talk as long as you like, your words land in the box as you go. Click to stop.' : 'Say it instead of typing: Ballast records you and local Whisper writes what you said into this box.';
   $('#dx-mic')?.classList.toggle('active', rec && VC.key === '#dx-text');
   vcPlace();
@@ -4368,7 +4368,7 @@ async function vcToggle(ta) {
     const node = new AudioWorkletNode(ctx, 'rs-tap');
     node.port.onmessage = (e) => vcFrame(e.data, ctx.sampleRate);
     ctx.createMediaStreamSource(stream).connect(node);
-    Object.assign(VC, { ctx, stream, node, startedAt: Date.now() });
+    Object.assign(VC, { ctx, stream, node, startedAt: Date.now(), mic: stream.getAudioTracks()[0]?.label || '', warnedEmpty: false });
     VC.timer = setInterval(vcPaint, 500);
   } catch (err) {
     VC.ctx = null;
@@ -4417,6 +4417,12 @@ function vcFlush() {
       const context = (vcFind()?.value || '').slice(-300);
       const r = await api('POST', `/api/games/${gameId}/transcribe`, { audio, lang: speechLang().slice(0, 2), context });
       if (r.text) vcInsert(r.text);
+      else if (!VC.warnedEmpty) {
+        // Say so instead of dropping it quietly: a near-silent phrase points at the wrong or a muted mic.
+        VC.warnedEmpty = true;
+        const quiet = (r.peak ?? 1) < 0.05;
+        toast(quiet ? `Whisper got almost silence from "${VC.mic || 'your microphone'}" (loudest ${Math.round((r.peak || 0) * 100)}%). Check that's the mic you're talking into: the mic icon in the address bar picks it.` : `Whisper heard ${r.secs ? `${r.secs.toFixed(1)}s of ` : ''}sound from "${VC.mic || 'your microphone'}" but no words it could keep${r.raw ? ` (it got "${r.raw.slice(0, 60)}")` : ''}. Try again a little closer to the mic.`, true);
+      }
     } catch (err) {
       toast(`Couldn't write that down: ${err.message}`, true);
     } finally {

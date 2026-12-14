@@ -9,13 +9,21 @@ import { HOME } from './store.mjs';
 
 const DIR = path.join(HOME, 'whisper');
 const PORT = Number(process.env.BALLAST_WHISPER_PORT || 4478);
-const BASE = `http://127.0.0.1:${PORT}`;
 const IDLE_MS = 15 * 60e3;
-
-let proc = null;
-let ready = null;
-let idleTimer = null;
+// While a game you're playtesting (or a Blender render) keeps the GPU busy, a phrase can wait half a
+// minute for it. So a phrase the GPU hasn't answered quickly goes to a second Whisper that runs on the
+// processor: a few seconds a phrase whatever the GPU is doing. For a minute after that, phrases go
+// straight to the processor, then the GPU gets another try.
+const SLOW_MS = 2500;
+const SLOW_FOR_MS = 60e3;
+let gpuSlowUntil = 0;
 let lastError = '';
+
+const servers = {
+  gpu: { name: 'gpu', port: PORT, args: [], threads: () => Math.max(4, Math.min(8, os.cpus().length >> 1)), log: 'server.log', proc: null, ready: null, idle: null },
+  cpu: { name: 'cpu', port: Number(process.env.BALLAST_WHISPER_CPU_PORT || PORT + 2), args: ['-ng'], threads: () => Math.max(4, Math.min(12, os.cpus().length - 4)), log: 'server-cpu.log', proc: null, ready: null, idle: null },
+};
+const url = (s) => `http://127.0.0.1:${s.port}`;
 
 function find(dir, test, depth = 3) {
   let entries;
@@ -36,64 +44,101 @@ function locate() {
 
 export function info() {
   const { exe, model, vad } = locate();
-  return { installed: !!(exe && model), running: !!proc, model: model ? path.basename(model) : null, vad: vad ? path.basename(vad) : null, error: lastError };
+  return { installed: !!(exe && model), running: !!servers.gpu.proc, onProcessor: !!servers.cpu.proc, gpuBusy: Date.now() < gpuSlowUntil, model: model ? path.basename(model) : null, vad: vad ? path.basename(vad) : null, error: lastError };
 }
 
-function start() {
-  if (ready) return ready;
-  const { exe, model, vad } = locate();
+function start(s = servers.gpu) {
+  if (s.ready) return s.ready;
+  const { exe, model } = locate();
   if (!exe || !model) return Promise.reject(Object.assign(new Error(`Whisper isn't installed (expected it under ${DIR}).`), { status: 400 }));
   lastError = '';
-  const log = fs.createWriteStream(path.join(DIR, 'server.log'));
-  const threads = String(Math.max(4, Math.min(8, os.cpus().length >> 1)));
-  // -sns drops non-speech tokens ("[music]", "(laughs)"); the CUDA build uses the GPU by default.
-  proc = spawn(exe, ['-m', model, '--host', '127.0.0.1', '--port', String(PORT), '-t', threads, '-sns'], { cwd: path.dirname(exe), windowsHide: true });
+  const log = fs.createWriteStream(path.join(DIR, s.log));
+  // -sns drops non-speech tokens ("[music]", "(laughs)"); the CUDA build uses the GPU unless -ng.
+  s.proc = spawn(exe, ['-m', model, '--host', '127.0.0.1', '--port', String(s.port), '-t', String(s.threads()), '-sns', ...s.args], { cwd: path.dirname(exe), windowsHide: true });
   let tail = '';
   const keep = (d) => { log.write(d); tail = (tail + d).slice(-2000); };
-  proc.stdout.on('data', keep);
-  proc.stderr.on('data', keep);
-  const child = proc;
-  proc.on('exit', (code) => {
-    if (proc === child) { proc = null; ready = null; }
-    if (code) lastError = `whisper-server exited (${code}): ${tail.trim().split('\n').slice(-3).join(' ')}`;
+  s.proc.stdout.on('data', keep);
+  s.proc.stderr.on('data', keep);
+  const child = s.proc;
+  s.proc.on('exit', (code) => {
+    if (s.proc === child) { s.proc = null; s.ready = null; }
+    if (code) lastError = `whisper-server${s.name === 'cpu' ? ' (processor)' : ''} exited (${code}): ${tail.trim().split('\n').slice(-3).join(' ')}`;
     log.end();
   });
-  proc.on('error', (err) => { lastError = err.message; });
-  ready = (async () => {
+  s.proc.on('error', (err) => { lastError = err.message; });
+  s.ready = (async () => {
     const until = Date.now() + 90e3;
     while (Date.now() < until) {
-      if (!proc || proc !== child) throw new Error(lastError || 'whisper-server stopped while loading.');
+      if (!s.proc || s.proc !== child) throw new Error(lastError || 'whisper-server stopped while loading.');
       try {
-        const res = await fetch(`${BASE}/health`);
+        const res = await fetch(`${url(s)}/health`);
         if (res.status !== 503) return; // 503 means it's still loading the model
       } catch { /* not listening yet */ }
       await new Promise((r) => setTimeout(r, 300));
     }
-    stop();
+    halt(s);
     throw new Error('Whisper took too long to load its model.');
   })();
-  ready.catch(() => { ready = null; });
-  return ready;
+  s.ready.catch(() => { s.ready = null; });
+  return s.ready;
 }
 
+function halt(s) {
+  clearTimeout(s.idle);
+  if (s.proc) { try { s.proc.kill(); } catch { /* gone */ } }
+  s.proc = null;
+  s.ready = null;
+}
 export function stop() {
-  clearTimeout(idleTimer);
-  if (proc) { try { proc.kill(); } catch { /* gone */ } }
-  proc = null;
-  ready = null;
+  for (const s of Object.values(servers)) halt(s);
 }
 process.on('exit', stop);
 
-function touch() {
-  clearTimeout(idleTimer);
-  idleTimer = setTimeout(stop, IDLE_MS);
+// Each Whisper stops after a quiet spell, so it isn't holding GPU memory (or 1 GB of RAM) while you play.
+function touch(s = servers.gpu) {
+  clearTimeout(s.idle);
+  s.idle = setTimeout(() => halt(s), IDLE_MS);
 }
 
 // Loads the model ahead of the first phrase, so the first line doesn't wait on it.
 export function warm() {
-  touch();
-  start().catch(() => {});
+  touch(servers.gpu);
+  start(servers.gpu).catch(() => {});
+  if (Date.now() < gpuSlowUntil) { touch(servers.cpu); start(servers.cpu).catch(() => {}); }
   return info();
+}
+
+async function infer(s, makeForm) {
+  touch(s);
+  await start(s);
+  s.inflight = (s.inflight || 0) + 1;
+  try {
+    const res = await fetch(`${url(s)}/inference`, { method: 'POST', body: makeForm() });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || out.error) throw new Error(`Whisper: ${out.error || res.statusText}`);
+    touch(s);
+    return { out, on: s.name };
+  } finally { s.inflight--; }
+}
+
+// One phrase: the GPU when it's free, the processor when the GPU is busy, and whichever answers first
+// while that's being found out. While the GPU is busy it only gets a phrase when it has nothing queued,
+// so its queue can't grow behind a game; a quick answer from it ends the busy spell.
+async function phrase(makeForm) {
+  const { gpu, cpu } = servers;
+  const timed = () => { const t0 = Date.now(); return infer(gpu, makeForm).then((r) => { if (Date.now() - t0 < SLOW_MS) gpuSlowUntil = 0; return r; }); };
+  const first = (tries) => Promise.any(tries).catch((e) => { throw e.errors?.[0] || e; });
+  if (Date.now() < gpuSlowUntil) return first([infer(cpu, makeForm), ...(gpu.inflight ? [] : [timed()])]);
+  touch(gpu);
+  await start(gpu); // loading the model isn't the GPU being busy
+  const onGpu = timed();
+  let timer;
+  const late = await Promise.race([onGpu.then(() => false, () => false), new Promise((r) => { timer = setTimeout(() => r(true), SLOW_MS); })]);
+  clearTimeout(timer);
+  if (!late) return onGpu;
+  gpuSlowUntil = Date.now() + SLOW_FOR_MS;
+  console.log('[voice] the GPU is busy (a game or a render?), so phrases go to Whisper on the processor too for a minute');
+  return first([onGpu, infer(cpu, makeForm)]);
 }
 
 // Whisper invents these on breaths, game audio and silence.
@@ -127,18 +172,18 @@ export async function transcribeFile(file, { lang = 'en', prompt = '' } = {}) {
     kept.vad = true;
     return kept;
   }
-  touch();
-  await start();
+  touch(servers.gpu);
+  await start(servers.gpu);
   const form = new FormData();
   form.append('file', await fs.openAsBlob(file, { type: 'audio/wav' }), 'audio.wav');
   form.append('response_format', 'verbose_json');
   form.append('temperature', '0.0');
   form.append('language', lang);
   if (prompt) form.append('prompt', prompt.slice(-900));
-  const res = await fetch(`${BASE}/inference`, { method: 'POST', body: form });
+  const res = await fetch(`${url(servers.gpu)}/inference`, { method: 'POST', body: form });
   const out = await res.json().catch(() => ({}));
   if (!res.ok || out.error) throw new Error(`Whisper: ${out.error || res.statusText}`);
-  touch();
+  touch(servers.gpu);
   // whisper.cpp reports start/end in seconds (OpenAI style) or t0/t1 in centiseconds.
   const segs = (out.segments || []).map((s) => ({
     start: s.start ?? (s.t0 ?? 0) / 100,
@@ -163,18 +208,35 @@ export async function transcribeFile(file, { lang = 'en', prompt = '' } = {}) {
 
 export async function transcribe({ audio, lang = 'en', prompt = '' }) {
   if (!audio) throw Object.assign(new Error('No audio.'), { status: 400 });
-  touch();
-  await start();
-  const form = new FormData();
-  form.append('file', new Blob([Buffer.from(audio, 'base64')], { type: 'audio/wav' }), 'phrase.wav');
-  form.append('response_format', 'json');
-  form.append('temperature', '0.0');
-  form.append('temperature_inc', '0.2');
-  form.append('language', /^[a-z]{2}$/.test(lang) ? lang : 'en');
-  if (prompt) form.append('prompt', prompt.slice(-900));
-  const res = await fetch(`${BASE}/inference`, { method: 'POST', body: form });
-  const out = await res.json().catch(() => ({}));
-  if (!res.ok || out.error) throw new Error(`Whisper: ${out.error || res.statusText}`);
-  const text = String(out.text || '').replace(/\[[^\]]*\]|\((?:music|laughs?|applause|silence|inaudible)[^)]*\)/gi, ' ').replace(/\s+/g, ' ').trim();
-  return { text: NOISE.test(text) ? '' : text };
+  const wav = Buffer.from(audio, 'base64');
+  const heard = level(wav);
+  // The last phrase stays on disk (overwritten each time), so a voice that comes back empty can be played back.
+  try { fs.writeFileSync(path.join(DIR, 'last-phrase.wav'), wav); } catch { /* diagnostics only */ }
+  const makeForm = () => {
+    const form = new FormData();
+    form.append('file', new Blob([wav], { type: 'audio/wav' }), 'phrase.wav');
+    form.append('response_format', 'json');
+    form.append('temperature', '0.0');
+    form.append('temperature_inc', '0.2');
+    form.append('language', /^[a-z]{2}$/.test(lang) ? lang : 'en');
+    if (prompt) form.append('prompt', prompt.slice(-900));
+    return form;
+  };
+  const t0 = Date.now();
+  const { out, on } = await phrase(makeForm);
+  const raw = String(out.text || '').replace(/\s+/g, ' ').trim();
+  const text = raw.replace(/\[[^\]]*\]|\((?:music|laughs?|applause|silence|inaudible)[^)]*\)/gi, ' ').replace(/\s+/g, ' ').trim();
+  const kept = NOISE.test(text) ? '' : text;
+  const took = (Date.now() - t0) / 1000;
+  console.log(`[voice] ${heard.secs.toFixed(1)}s phrase, loudest ${heard.peak.toFixed(2)}, average ${heard.rms.toFixed(3)} -> ${kept ? `${kept.length} chars` : `nothing kept (Whisper said ${JSON.stringify(raw.slice(0, 60))})`} in ${took.toFixed(1)}s on the ${on === 'cpu' ? 'processor' : 'GPU'}`);
+  return { text: kept, raw: kept ? undefined : raw, secs: heard.secs, peak: heard.peak, took, on };
+}
+
+// How long and how loud a 16-bit mono WAV is (0..1): tells a silent or muted mic from one Whisper misheard.
+function level(wav) {
+  const data = wav.length > 44 ? wav.subarray(44) : Buffer.alloc(0);
+  const n = Math.floor(data.length / 2);
+  let peak = 0, sum = 0;
+  for (let i = 0; i < n; i++) { const s = Math.abs(data.readInt16LE(i * 2)) / 32768; if (s > peak) peak = s; sum += s * s; }
+  return { secs: n / 16000, peak, rms: n ? Math.sqrt(sum / n) : 0 };
 }
